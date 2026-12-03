@@ -377,7 +377,7 @@ export default function StoreRanking() {
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(10);
       doc.setTextColor(31, 65, 154);
-      doc.text('FIGARO COFFEE SYSTEM, INC.', pageW / 2, 13, { align: 'center' });
+      doc.text('FIGARO CULINARY GROUP, INC.', pageW / 2, 13, { align: 'center' });
       doc.text('QUALITY ASSURANCE DEPARTMENT', pageW / 2, 18, { align: 'center' });
       drawPdfText(doc, `${brandLabel} - STORE RANKING`, pageW / 2, 23, { align: 'center' });
       doc.text(`FOR THE MONTH OF ${monthYear}`, pageW / 2, 28, { align: 'center' });
