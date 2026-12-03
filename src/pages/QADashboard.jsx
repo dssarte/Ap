@@ -15,6 +15,7 @@ import jsPDF from 'jspdf';
 import { auditBusinessDayKey, formatPHDate } from '@/lib/dateUtils';
 import { formatScore, isPassFailGraded } from '@/lib/auditScore';
 import { drawPdfText, splitPdfText } from '@/lib/pdfText';
+import { QA_LOGO_URL, brandLogoUrl, drawQaPdfHeader } from '@/lib/qaPdfHeader';
 import { computeFrontCover } from '@/components/store-ranking/FrontCoverModal';
 import ChipDetailModal from '@/components/store-ranking/ChipDetailModal';
 import TemplateMultiSelect from '@/components/audit/TemplateMultiSelect';
@@ -24,8 +25,6 @@ const VISIT_OPTIONS = [
   { value: 'first', label: 'First Visit' },
   { value: 'second', label: 'Second Visit' },
 ];
-
-const LOGO_URL = '/assets/figaro-logo.png';
 
 async function fetchImageBase64(url) {
   try {
@@ -476,7 +475,11 @@ export default function QADashboard() {
       const pageH = doc.internal.pageSize.getHeight();
       const margin = 12;
       const contentW = pageW - margin * 2;
-      const logoBase64 = await fetchImageBase64(LOGO_URL);
+      const brandLogoSrc = brandLogoUrl(store.store);
+      const [qaLogo, brandLogo] = await Promise.all([
+        fetchImageBase64(QA_LOGO_URL),
+        brandLogoSrc ? fetchImageBase64(brandLogoSrc) : null,
+      ]);
       let y = 8;
 
       const addPageIfNeeded = (needed = 10) => {
@@ -486,49 +489,39 @@ export default function QADashboard() {
         }
       };
 
-      doc.setFillColor(31, 214, 85);
-      doc.rect(0, 0, pageW, 3, 'F');
-
-      const logoW = 20, logoH = 20;
-      if (logoBase64) {
-        doc.addImage(logoBase64, 'PNG', margin, y, logoW, logoH);
-        doc.addImage(logoBase64, 'PNG', pageW - margin - logoW, y, logoW, logoH);
-      }
-      doc.setFont('helvetica', 'bold');
-      doc.setFontSize(11);
-      doc.setTextColor(31, 65, 154);
-      doc.text('FIGARO COFFEE SYSTEM, INC.', pageW / 2, y + 5, { align: 'center' });
-      doc.setFont('helvetica', 'normal');
-      doc.setFontSize(8.5);
-      doc.setTextColor(100, 116, 139);
-      doc.text('QUALITY ASSURANCE DEPARTMENT', pageW / 2, y + 10.5, { align: 'center' });
-      doc.setFont('helvetica', 'bold');
-      doc.setFontSize(9.5);
-      doc.setTextColor(30, 30, 30);
-      drawPdfText(doc, `${store.store.toUpperCase()} — QA DASHBOARD DETAIL`, pageW / 2, y + 17, { align: 'center' });
-      y += logoH + 5;
-      doc.setDrawColor(220, 220, 220);
-      doc.line(margin, y, pageW - margin, y);
-      y += 7;
+      // QA logo left, the brand's logo right, the title between them.
+      y = drawQaPdfHeader(doc, {
+        margin,
+        top: y,
+        qaLogo,
+        brandLogo,
+        department: 'Quality Assurance Department',
+        heading: `${store.store} — QA Dashboard Detail`,
+      }) + 2;
 
       // Status + score summary
       doc.setDrawColor(226, 232, 240);
       doc.setFillColor(248, 250, 252);
       doc.roundedRect(margin, y, contentW, 22, 2, 2, 'FD');
 
-      const statusRgb = {
-        critical: [220, 38, 38], watchlist: [245, 158, 11], healthy: [16, 185, 129], ungraded: [148, 163, 184],
+      // The status badge in the web's soft colours (fill / border / text).
+      const statusColors = {
+        critical: [[254, 226, 226], [254, 202, 202], [185, 28, 28]],
+        watchlist: [[254, 243, 199], [253, 230, 138], [180, 83, 9]],
+        healthy: [[209, 250, 229], [167, 243, 208], [4, 120, 87]],
+        ungraded: [[241, 245, 249], [226, 232, 240], [71, 85, 105]],
       }[store.status.key];
-      doc.setFillColor(...statusRgb);
-      doc.roundedRect(margin + 3, y + 3, 28, 16, 2, 2, 'F');
-      doc.setTextColor(255, 255, 255);
+      doc.setFillColor(...statusColors[0]);
+      doc.setDrawColor(...statusColors[1]);
+      doc.roundedRect(margin + 3, y + 3, 28, 16, 2, 2, 'FD');
+      doc.setTextColor(...statusColors[2]);
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(13);
       doc.text(formatScore(store.avgScore), margin + 17, y + 10, { align: 'center' });
       doc.setFontSize(7);
       doc.text(store.status.label.toUpperCase(), margin + 17, y + 15.5, { align: 'center' });
 
-      doc.setTextColor(80, 80, 80);
+      doc.setTextColor(100, 116, 139);
       doc.setFont('helvetica', 'normal');
       doc.setFontSize(7.5);
       doc.text('Pass Threshold', margin + 36, y + 6);
@@ -538,11 +531,11 @@ export default function QADashboard() {
 
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(8.5);
-      doc.setTextColor(30, 30, 30);
+      doc.setTextColor(30, 41, 59);
       doc.text(store.passThreshold == null ? 'N/A' : `${Math.round(store.passThreshold * 10) / 10}%`, margin + 65, y + 6);
       doc.text(store.lastAuditDate ? formatPHDate(store.lastAuditDate) : '—', margin + 65, y + 13);
       doc.text(String(store.count), margin + 140, y + 6);
-      doc.setTextColor(...(store.openTickets.length ? [220, 38, 38] : [30, 30, 30]));
+      doc.setTextColor(...(store.openTickets.length ? [220, 38, 38] : [30, 41, 59]));
       doc.text(String(store.openTickets.length), margin + 150, y + 13);
 
       y += 26;
@@ -579,9 +572,10 @@ export default function QADashboard() {
       // Audit History
       const history = buildAuditHistory(store.submissions, store.passThreshold, ungradedTemplateIds);
       addPageIfNeeded(14);
-      doc.setFillColor(240, 253, 244);
-      doc.roundedRect(margin, y, contentW, 7, 1.5, 1.5, 'F');
-      doc.setTextColor(21, 128, 61);
+      doc.setFillColor(241, 245, 249);
+      doc.setDrawColor(226, 232, 240);
+      doc.roundedRect(margin, y, contentW, 7, 1.5, 1.5, 'FD');
+      doc.setTextColor(51, 65, 85);
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(8);
       doc.text('AUDIT HISTORY', margin + 3, y + 5);
@@ -617,7 +611,7 @@ export default function QADashboard() {
           drawPdfText(doc, h.auditType || '—', colX[1], y);
           doc.text(formatScore(h.score), colX[2], y);
           doc.setFont('helvetica', 'bold');
-          doc.setTextColor(...(h.pass == null ? [148, 163, 184] : h.pass ? [16, 185, 129] : [239, 68, 68]));
+          doc.setTextColor(...(h.pass == null ? [148, 163, 184] : h.pass ? [4, 120, 87] : [185, 28, 28]));
           doc.text(historyResultLabel(h.pass), colX[3], y);
           y += 5.5;
         });
@@ -627,9 +621,10 @@ export default function QADashboard() {
 
       // Breakdown by Section
       addPageIfNeeded(14);
-      doc.setFillColor(240, 253, 244);
-      doc.roundedRect(margin, y, contentW, 7, 1.5, 1.5, 'F');
-      doc.setTextColor(21, 128, 61);
+      doc.setFillColor(241, 245, 249);
+      doc.setDrawColor(226, 232, 240);
+      doc.roundedRect(margin, y, contentW, 7, 1.5, 1.5, 'FD');
+      doc.setTextColor(51, 65, 85);
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(8);
       doc.text('BREAKDOWN BY SECTION', margin + 3, y + 5);
@@ -658,9 +653,10 @@ export default function QADashboard() {
       if (store.openTickets.length > 0) {
         y += 2;
         addPageIfNeeded(14);
-        doc.setFillColor(254, 242, 242);
-        doc.roundedRect(margin, y, contentW, 7, 1.5, 1.5, 'F');
-        doc.setTextColor(185, 28, 28);
+        doc.setFillColor(241, 245, 249);
+        doc.setDrawColor(226, 232, 240);
+        doc.roundedRect(margin, y, contentW, 7, 1.5, 1.5, 'FD');
+        doc.setTextColor(51, 65, 85);
         doc.setFont('helvetica', 'bold');
         doc.setFontSize(8);
         doc.text(`OPEN CONCERN TICKETS (${store.openTickets.length})`, margin + 3, y + 5);

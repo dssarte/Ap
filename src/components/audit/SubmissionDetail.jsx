@@ -8,11 +8,10 @@ import { Badge } from "@/components/ui/badge";
 import { Loader2, FileText } from "lucide-react";
 import { formatPHDateTime, formatPHDateShort } from '@/lib/dateUtils';
 import PhotoThumb from '@/components/audit/PhotoThumb';
-import { normalizeChecklistCategory } from '@/lib/checklistCategories';
-import { formatScore, answerCounts, submissionScore, auditResult } from '@/lib/auditScore';
+import { normalizeChecklistCategory, isQaConductedTemplate } from '@/lib/checklistCategories';
+import { formatScore, answerCounts, submissionScore, auditResult, itemPoints, STORE_PASS_THRESHOLD } from '@/lib/auditScore';
 import { drawPdfText, splitPdfText } from '@/lib/pdfText';
-
-const LOGO_URL = '/assets/figaro-logo.png';
+import { QA_LOGO_URL, brandLogoUrl, drawQaPdfHeader } from '@/lib/qaPdfHeader';
 
 const isHeicUrl = (url = '') => /\.heic($|\?)/i.test(url);
 
@@ -143,7 +142,11 @@ const SubmissionDetail = forwardRef(function SubmissionDetail(
       const pageH = doc.internal.pageSize.getHeight();
       const margin = 12;
       const contentW = pageW - margin * 2;
-      const logoBase64 = await fetchImageBase64(LOGO_URL);
+      const brandLogoSrc = brandLogoUrl(submission.brand);
+      const [qaLogo, brandLogo] = await Promise.all([
+        fetchImageBase64(QA_LOGO_URL),
+        brandLogoSrc ? fetchImageBase64(brandLogoSrc) : null,
+      ]);
 
       let y = 8;
 
@@ -181,33 +184,15 @@ const SubmissionDetail = forwardRef(function SubmissionDetail(
         }
       };
 
-      // Accent top bar
-      doc.setFillColor(31, 214, 85);
-      doc.rect(0, 0, pageW, 3, 'F');
-
-      // Header logos + title
-      const logoW = 20, logoH = 20;
-      if (logoBase64) {
-        doc.addImage(logoBase64, 'PNG', margin, y, logoW, logoH);
-        doc.addImage(logoBase64, 'PNG', pageW - margin - logoW, y, logoW, logoH);
-      }
-      doc.setFont('helvetica', 'bold');
-      doc.setFontSize(11);
-      doc.setTextColor(31, 65, 154);
-      doc.text('FIGARO COFFEE SYSTEM, INC.', pageW / 2, y + 5, { align: 'center' });
-      doc.setFont('helvetica', 'normal');
-      doc.setFontSize(8.5);
-      doc.setTextColor(100, 116, 139);
-      const deptLabel = (user?.department_name || 'QUALITY ASSURANCE').toUpperCase();
-      drawPdfText(doc, deptLabel, pageW / 2, y + 10.5, { align: 'center' });
-      doc.setFont('helvetica', 'bold');
-      doc.setFontSize(9.5);
-      doc.setTextColor(30, 30, 30);
-      drawPdfText(doc, submission.template_title?.toUpperCase() || 'AUDIT FORM', pageW / 2, y + 17, { align: 'center' });
-      y += logoH + 5;
-      doc.setDrawColor(220, 220, 220);
-      doc.line(margin, y, pageW - margin, y);
-      y += 5;
+      // QA logo left, the brand's logo right, the title between them. The
+      // line under the company name reads Quality Assurance whoever exports.
+      y = drawQaPdfHeader(doc, {
+        margin,
+        top: y,
+        qaLogo,
+        brandLogo,
+        heading: submission.template_title || 'Audit Form',
+      });
 
       // Summary row — Submitted by / Branch / Date each have a fixed-width
       // slot since they share one row; a long value wraps onto extra lines
@@ -218,8 +203,8 @@ const SubmissionDetail = forwardRef(function SubmissionDetail(
       // container instead of a separate block below it.
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(8);
-      const submittedByWrapped = splitPdfText(doc, submission.submitted_by_name || submission.submitted_by_email || '-', 44);
-      const brandWrapped = submission.brand ? splitPdfText(doc, submission.brand, 53) : [];
+      const submittedByWrapped = splitPdfText(doc, submission.submitted_by_name || submission.submitted_by_email || '-', 48);
+      const brandWrapped = submission.brand ? splitPdfText(doc, submission.brand, 74) : [];
 
       const hasLocation = showLocation;
       doc.setFont('helvetica', 'normal');
@@ -234,61 +219,42 @@ const SubmissionDetail = forwardRef(function SubmissionDetail(
       doc.setFillColor(248, 250, 252);
       doc.roundedRect(margin, y, contentW, boxHeight, 2, 2, 'FD');
 
-      const scoreColor = score >= 80 ? [34, 197, 94] : score >= 50 ? [234, 179, 8] : [239, 68, 68];
-      doc.setFillColor(...scoreColor);
-      doc.roundedRect(margin + 2, y + 2, 22, 12, 2, 2, 'F');
-      doc.setTextColor(255, 255, 255);
-      doc.setFont('helvetica', 'bold');
-      doc.setFontSize(9);
-      doc.text(formatScore(score), margin + 13, y + 9.5, { align: 'center' });
-
-      doc.setTextColor(80, 80, 80);
-      doc.setFont('helvetica', 'normal');
-      doc.setFontSize(7.5);
-      doc.text('Submitted by', margin + 28, y + 5);
-      doc.setFont('helvetica', 'bold');
-      doc.setFontSize(8);
-      drawPdfText(doc, submittedByWrapped, margin + 28, y + 10);
-
-      if (submission.brand) {
+      // The grade isn't up here: the average and NCF come after the Areas
+      // of Concern at the end.
+      const drawInfoField = (label, value, x) => {
+        doc.setTextColor(100, 116, 139);
         doc.setFont('helvetica', 'normal');
         doc.setFontSize(7.5);
-        doc.setTextColor(80, 80, 80);
-        doc.text('Branch / Brand', margin + 75, y + 5);
+        doc.text(label, x, y + 5);
+        doc.setTextColor(30, 41, 59);
         doc.setFont('helvetica', 'bold');
         doc.setFontSize(8);
-        drawPdfText(doc, brandWrapped, margin + 75, y + 10);
-      }
+        drawPdfText(doc, value, x, y + 10);
+      };
+      drawInfoField('Submitted by', submittedByWrapped, margin + 4);
+      if (submission.brand) drawInfoField('Branch / Brand', brandWrapped, margin + 56);
+      drawInfoField(auditDateLabel, auditDateText, pageW - margin - 55);
 
-      doc.setFont('helvetica', 'normal');
-      doc.setFontSize(7.5);
-      doc.setTextColor(80, 80, 80);
-      doc.text(auditDateLabel, pageW - margin - 55, y + 5);
-      doc.setFont('helvetica', 'bold');
-      doc.setFontSize(8);
-      doc.text(auditDateText, pageW - margin - 55, y + 10);
-
-      // YES/NO/NA counts — omitted from the store-facing summary export; the
-      // overall score badge above already conveys the grade without
-      // exposing the raw scored breakdown.
+      // YES/NO/NA item counts, on the detailed export only.
       if (!useSummaryView) {
         doc.setFont('helvetica', 'bold');
         doc.setFontSize(8);
-        doc.setTextColor(34, 197, 94);
+        doc.setTextColor(22, 163, 74);
         doc.text(`YES: ${counts.yes}`, pageW - margin - 6, y + 5, { align: 'right' });
         doc.setTextColor(239, 68, 68);
         doc.text(`NO: ${counts.no}`, pageW - margin - 6, y + 10, { align: 'right' });
-        doc.setTextColor(150, 150, 150);
+        doc.setTextColor(148, 163, 184);
         doc.text(`N/A: ${counts.na}`, pageW - margin - 6, y + 15, { align: 'right' });
       }
 
       if (hasLocation) {
         doc.setDrawColor(226, 232, 240);
         doc.line(margin + 4, y + firstRowHeight, margin + contentW - 4, y + firstRowHeight);
-        doc.setTextColor(80, 80, 80);
+        doc.setTextColor(100, 116, 139);
         doc.setFont('helvetica', 'normal');
         doc.setFontSize(7.5);
         doc.text('Location', margin + 4, y + firstRowHeight + 5);
+        doc.setTextColor(30, 41, 59);
         doc.setFont('helvetica', 'bold');
         doc.setFontSize(8);
         drawPdfText(doc, locationWrapped, margin + 22, y + firstRowHeight + 5);
@@ -333,11 +299,10 @@ const SubmissionDetail = forwardRef(function SubmissionDetail(
           // Room for the heading plus its first line, so it isn't left alone
           // at the foot of a page.
           addPageIfNeeded(20);
-          doc.setFillColor(240, 253, 244);
-          doc.roundedRect(margin, y, contentW, 8, 1.5, 1.5, 'F');
-          doc.setDrawColor(187, 247, 208);
-          doc.roundedRect(margin, y, contentW, 8, 1.5, 1.5, 'S');
-          doc.setTextColor(22, 163, 74);
+          doc.setFillColor(241, 245, 249);
+          doc.setDrawColor(226, 232, 240);
+          doc.roundedRect(margin, y, contentW, 8, 1.5, 1.5, 'FD');
+          doc.setTextColor(51, 65, 85);
           doc.setFont('helvetica', 'bold');
           doc.setFontSize(8);
           drawPdfText(doc, sec.title?.toUpperCase() || '', margin + 3, y + 5.5);
@@ -400,7 +365,7 @@ const SubmissionDetail = forwardRef(function SubmissionDetail(
               // Answer badge
               if (ans) {
                 const badgeColor = ans === 'YES' ? [220, 252, 231] : ans === 'NO' ? [254, 226, 226] : [241, 245, 249];
-                const textColor = ans === 'YES' ? [22, 163, 74] : ans === 'NO' ? [220, 38, 38] : [100, 116, 139];
+                const textColor = ans === 'YES' ? [21, 128, 61] : ans === 'NO' ? [185, 28, 28] : [100, 116, 139];
                 doc.setFillColor(...badgeColor);
                 doc.roundedRect(pageW - margin - 15, y + 1.5, 13, 5, 1.5, 1.5, 'F');
                 doc.setTextColor(...textColor);
@@ -430,6 +395,107 @@ const SubmissionDetail = forwardRef(function SubmissionDetail(
           y += 4;
         }
       }
+
+      // Areas of Concern: each section's YES / NO / N/A in points (an item
+      // worth 5 counts 5), the totals the score is worked out from, so the
+      // Total row's YES ÷ (YES + NO) is the average under it.
+      const areaRows = (template?.sections || [])
+        .filter(sec => sec.items?.length)
+        .map(sec => {
+          const row = { title: sec.title || '', yes: 0, no: 0, na: 0 };
+          for (const item of sec.items) {
+            const key = { YES: 'yes', NO: 'no', NA: 'na' }[submission.answers?.[item.id]];
+            if (key) row[key] += itemPoints(item);
+          }
+          return row;
+        });
+      if (areaRows.length) {
+        const total = areaRows.reduce(
+          (sum, row) => ({ yes: sum.yes + row.yes, no: sum.no + row.no, na: sum.na + row.na }),
+          { yes: 0, no: 0, na: 0 },
+        );
+        const points = (value) => String(Math.round(value * 100) / 100);
+        const numW = 20;
+        const titleW = contentW - numW * 3;
+        const rowH = 7;
+        const drawRow = (titleLines, values, { height, fill, bold }) => {
+          if (fill) {
+            doc.setFillColor(...fill);
+            doc.rect(margin, y, contentW, height, 'F');
+          }
+          doc.setDrawColor(226, 232, 240);
+          doc.rect(margin, y, contentW, height, 'S');
+          for (let i = 0; i < 3; i++) {
+            const x = margin + titleW + numW * i;
+            doc.line(x, y, x, y + height);
+          }
+          doc.setTextColor(51, 65, 85);
+          doc.setFont('helvetica', bold ? 'bold' : 'normal');
+          doc.setFontSize(8);
+          drawPdfText(doc, titleLines, margin + 3, y + 4.6);
+          values.forEach((value, i) => {
+            doc.text(value, margin + titleW + numW * i + numW / 2, y + height / 2 + 1.1, { align: 'center' });
+          });
+          y += height;
+        };
+        const drawHeading = () => drawRow(['AREAS OF CONCERN'], ['YES', 'NO', 'N/A'], { height: rowH, fill: [241, 245, 249], bold: true });
+        // A row that doesn't fit carries on to the next page under the
+        // column headings again.
+        const drawArea = (title, values, { fill, bold } = {}) => {
+          doc.setFont('helvetica', bold ? 'bold' : 'normal');
+          doc.setFontSize(8);
+          const titleLines = splitPdfText(doc, title, titleW - 6);
+          const lineH = (doc.getFontSize() * doc.getLineHeightFactor()) / doc.internal.scaleFactor;
+          const height = rowH + (titleLines.length - 1) * lineH;
+          if (y + height > pageH - 10) {
+            doc.addPage();
+            y = 12;
+            drawHeading();
+          }
+          drawRow(titleLines, values, { height, fill, bold });
+        };
+
+        // The headings and the first areas start on the same page.
+        addPageIfNeeded(rowH * 3 + 2);
+        drawHeading();
+        areaRows.forEach((row, idx) => drawArea(
+          row.title.toUpperCase(),
+          [row.yes, row.no, row.na].map(points),
+          { fill: idx % 2 ? [248, 250, 252] : null },
+        ));
+        drawArea('TOTAL', [total.yes, total.no, total.na].map(points), { fill: [241, 245, 249], bold: true });
+        y += 3;
+      }
+
+      // Average and NCF (the number of items marked NO). Store checklists
+      // pass at 95% whatever their template says, as on the Audit Dashboard.
+      const result = isQaConductedTemplate(template)
+        ? auditResult(score, template)
+        : (score == null || score === '' ? null : Number(score) >= STORE_PASS_THRESHOLD ? 'PASS' : 'FAIL');
+      const average = formatScore(score) || '-';
+      const averageText = result === 'PASS' ? `PASSED ${average}`
+        : result === 'FAIL' ? `FAILED ${average}`
+        : result === 'N/A' ? `${average} (NOT GRADED)`
+        : average;
+      const averageColor = result === 'PASS' ? [21, 128, 61] : result === 'FAIL' ? [185, 28, 28] : [30, 41, 59];
+      addPageIfNeeded(14);
+      doc.setFillColor(248, 250, 252);
+      doc.setDrawColor(226, 232, 240);
+      doc.roundedRect(margin, y, contentW, 11, 1.5, 1.5, 'FD');
+      doc.line(margin + contentW / 2, y + 2, margin + contentW / 2, y + 9);
+      const drawTotal = (label, value, color, x) => {
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(8);
+        doc.setTextColor(100, 116, 139);
+        doc.text(label, x, y + 7);
+        const valueX = x + doc.getTextWidth(label) + 2.5;
+        doc.setFontSize(10.5);
+        doc.setTextColor(...color);
+        doc.text(value, valueX, y + 7.1);
+      };
+      drawTotal('AVERAGE:', averageText, averageColor, margin + 5);
+      drawTotal('NCF:', String(counts.no), [30, 41, 59], margin + contentW / 2 + 5);
+      y += 11 + 6;
 
       // Extra fields
       const addTextField = (label, value) => {

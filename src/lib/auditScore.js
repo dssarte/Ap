@@ -27,6 +27,14 @@ export function auditResult(score, template) {
   return Number(score) >= Number(template?.pass_threshold ?? DEFAULT_PASS_THRESHOLD) ? 'PASS' : 'FAIL';
 }
 
+// What one checklist item is worth: its `pts` on a point-based checklist
+// (e.g. Mayon's walkthrough: 1pt minor / 5pt major), otherwise 1. The saved
+// yes_count / no_count / na_count, and so the score, are sums of these.
+export function itemPoints(item) {
+  const n = Number(item?.pts);
+  return n > 0 ? n : 1;
+}
+
 // The score to show for a submission. A draft is worked out again from its
 // YES/NO point totals — one saved before scores kept decimals holds a
 // rounded value, and a draft is still in progress anyway. Finalized
