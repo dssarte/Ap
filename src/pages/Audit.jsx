@@ -4,6 +4,7 @@ import SignaturePad from '@/components/audit/SignaturePad';
 import CameraCapture from '@/components/audit/CameraCapture';
 import PhotoUploadPreview from '@/components/audit/PhotoUploadPreview';
 import PhotoThumb from '@/components/audit/PhotoThumb';
+import StoreCombobox from '@/components/audit/StoreCombobox';
 import SubmissionDetail, { ScoreBadge, AuditResultBadge } from '@/components/audit/SubmissionDetail';
 import { useDraftStorage } from '@/hooks/useAuditDraft';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
@@ -19,7 +20,7 @@ import moment from 'moment';
 import { auditBusinessDayKey, formatPHDateTime, formatPHDateShort } from '@/lib/dateUtils';
 import { getLocation } from '@/lib/getLocation';
 import { compressImage } from '@/lib/compressImage';
-import { roundScore, answerCounts, submissionScore, auditResult } from '@/lib/auditScore';
+import { roundScore, answerCounts, submissionScore, auditResult, itemPoints } from '@/lib/auditScore';
 import { SectionLoadingSkeleton } from '@/components/PageState';
 import { useToast } from '@/components/ui/use-toast';
 import { parseMysteryShopperFile } from '@/lib/excelImport';
@@ -1230,7 +1231,6 @@ function AuditFillForm({ template, user, brands, stores, departments = [], exist
   // item.pts — summing that instead of counting items makes yes/no/na (and
   // the score derived from them) weighted automatically, while defaulting
   // to 1 keeps every existing checklist's math identical to before.
-  const itemPoints = (item) => { const n = Number(item?.pts); return n > 0 ? n : 1; };
   const weightedCount = (list, value) => list
     .filter(it => answers[it.id] === value)
     .reduce((sum, it) => sum + itemPoints(it), 0);
@@ -1659,18 +1659,7 @@ function AuditFillForm({ template, user, brands, stores, departments = [], exist
               </div>
               <div className="flex flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-2">
                 <label className="text-sm font-semibold text-slate-700 whitespace-nowrap">Store:</label>
-                <Select value={selectedStoreId} onValueChange={setSelectedStoreId}>
-                  <SelectTrigger className="w-56 h-9">
-                    <SelectValue placeholder="Select store..." />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {filteredStores.map(s => (
-                      <SelectItem key={s.id} value={s.id}>
-                        {s.store_name}{s.location ? `, ${s.location}` : ''}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
+                <StoreCombobox stores={filteredStores} value={selectedStoreId} onChange={setSelectedStoreId} />
               </div>
             </>
           ) : (
@@ -1690,18 +1679,13 @@ function AuditFillForm({ template, user, brands, stores, departments = [], exist
               </div>
               <div className="flex flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-2">
                 <label className="text-sm font-semibold text-slate-700 whitespace-nowrap">Store:</label>
-                <Select value={selectedStoreId} onValueChange={setSelectedStoreId} disabled={!selectedBrandId}>
-                  <SelectTrigger className="w-56 h-9">
-                    <SelectValue placeholder={selectedBrandId ? "Select store..." : "Select brand first"} />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {filteredStores.map(s => (
-                      <SelectItem key={s.id} value={s.id}>
-                        {s.store_name}{s.location ? `, ${s.location}` : ''}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
+                <StoreCombobox
+                  stores={filteredStores}
+                  value={selectedStoreId}
+                  onChange={setSelectedStoreId}
+                  disabled={!selectedBrandId}
+                  placeholder={selectedBrandId ? 'Select store...' : 'Select brand first'}
+                />
               </div>
             </>
           )}
