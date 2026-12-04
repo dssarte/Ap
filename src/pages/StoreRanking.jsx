@@ -10,20 +10,19 @@ import ExcelExportButton from '@/components/ExcelExportButton';
 import { exportSheetsToExcel } from '@/lib/exportExcel';
 import { drawPdfText, splitPdfText } from '@/lib/pdfText';
 import { isPassFailGraded } from '@/lib/auditScore';
+import { auditTypeLabel, isWalkthrough } from '@/lib/auditTypes';
 import { computeFrontCover } from '@/components/store-ranking/FrontCoverModal';
 import ChipDetailModal from '@/components/store-ranking/ChipDetailModal';
 
 const DEFAULT_PASS_THRESHOLD = 75;
 const LOGO_URL = '/assets/figaro-logo.png';
 
+// Walkthroughs aren't graded, so they're never ranked (or offered here).
 const AUDIT_TYPE_OPTIONS = [
   { value: 'all', label: 'All Audit Types' },
-  { value: 'unannounced', label: 'Unannounced' },
-  { value: 'follow_up', label: 'Follow-up' },
-  { value: 'spot', label: 'Spot' },
+  ...['unannounced', 'follow_up', 'spot', 'first_facility', 'second_facility']
+    .map(value => ({ value, label: auditTypeLabel(value) })),
 ];
-
-const AUDIT_TYPE_LABELS = { unannounced: 'Unannounced', follow_up: 'Follow-up', spot: 'Spot' };
 
 const VISIT_OPTIONS = [
   { value: 'all', label: 'All Visits' },
@@ -173,7 +172,7 @@ export default function StoreRanking() {
   // Type filter re-averages everything on the fly, and so a score can be
   // clicked straight through to the submissions that produced it.
   const rankings = useMemo(() => {
-    let filtered = rawSubmissions.filter(s => s.brand && qaTemplateIds.has(s.template_id));
+    let filtered = rawSubmissions.filter(s => s.brand && qaTemplateIds.has(s.template_id) && !isWalkthrough(s));
 
     if (selectedAuditType !== 'all') {
       filtered = filtered.filter(s => (s.audit_type || '') === selectedAuditType);
@@ -223,7 +222,7 @@ export default function StoreRanking() {
             byTemplate[key] = {
               templateId: s.template_id,
               title: s.audit_type
-                ? `${s.template_title} (${AUDIT_TYPE_LABELS[s.audit_type] || s.audit_type})`
+                ? `${s.template_title} (${auditTypeLabel(s.audit_type)})`
                 : s.template_title,
               yes: 0, no: 0, submissions: [],
             };
