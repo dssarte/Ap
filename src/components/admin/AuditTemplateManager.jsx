@@ -15,6 +15,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import StoreMultiSelect from "@/components/admin/StoreMultiSelect";
 import { CHECKLIST_CATEGORIES, normalizeChecklistCategory } from '@/lib/checklistCategories';
+import { WALKTHROUGH, auditTypeLabel, auditTypeOptions, listWithOr } from '@/lib/auditTypes';
 
 // Presets are looked up by their exact matching Category title, not by
 // brand tab — a tab can hold multiple different checklists, so the preset
@@ -301,6 +302,9 @@ function TemplateDialog({ open, onClose, initial, group, onSave, saving, auditCa
   const [requiresCommitmentDate, setRequiresCommitmentDate] = useState(false);
   const [requiresDepartment, setRequiresDepartment] = useState(false);
   const [supportsExcelImport, setSupportsExcelImport] = useState(false);
+  // The Audit Types this checklist offers: its own list (set by SQL), or
+  // the usual ones for its category.
+  const editorAuditTypes = auditTypeOptions({ ...initial, checklist_category: checklistCategory });
 
   React.useEffect(() => {
     if (open) {
@@ -657,15 +661,17 @@ function TemplateDialog({ open, onClose, initial, group, onSave, saving, auditCa
             <p className="text-xs text-slate-500">The minimum average score a store must hit on this QA checklist to be marked PASS. Defaults to 75%. Store checklists always pass at 95%, whatever is set here. Set it to 0 for a checklist that isn't graded pass/fail — its result then shows N/A.</p>
           </div>
 
-          {/* Audit Type — Unannounced / Follow-up / Spot, recorded per submission */}
+          {/* Audit Type — recorded per submission. Which types a checklist
+              offers is set by SQL (audit_type_options), not here. */}
           <div className="space-y-2">
             <label className="flex items-center gap-2 cursor-pointer">
               <Switch checked={requiresAuditType} onCheckedChange={setRequiresAuditType} />
               <span className="text-sm font-semibold text-slate-700">Ask Audit Type <span className="text-slate-400 font-normal">(optional)</span></span>
             </label>
             <p className="text-xs text-slate-500">
-              When enabled, whoever conducts this audit must pick an Audit Type before submitting —
-              {checklistCategory === 'mystery_shopper' ? ' Re-assessment or Unannounced for Mystery Shopper checklists.' : ' Unannounced, Follow-up, or Spot.'}
+              When enabled, whoever conducts this audit must pick an Audit Type before submitting —{' '}
+              {listWithOr(editorAuditTypes.map(auditTypeLabel))}.
+              {editorAuditTypes.includes(WALKTHROUGH) && ' A Walkthrough has one note per section instead of the items, and is kept off the dashboards.'}
             </p>
           </div>
 

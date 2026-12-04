@@ -12,6 +12,7 @@ import { normalizeChecklistCategory, isQaConductedTemplate } from '@/lib/checkli
 import { formatScore, answerCounts, submissionScore, auditResult, itemPoints, STORE_PASS_THRESHOLD } from '@/lib/auditScore';
 import { drawPdfText, splitPdfText } from '@/lib/pdfText';
 import { QA_LOGO_URL, brandLogoUrl, drawQaPdfHeader } from '@/lib/qaPdfHeader';
+import { auditTypeLabel, isWalkthrough, walkthroughNotes } from '@/lib/auditTypes';
 
 const isHeicUrl = (url = '') => /\.heic($|\?)/i.test(url);
 
@@ -88,6 +89,9 @@ const SubmissionDetail = forwardRef(function SubmissionDetail(
   const loadingFull = isPartial && fullQuery.isPending;
   const submission = isPartial ? { ...listedSubmission, ...(fullQuery.data || {}) } : listedSubmission;
   const template = templates.find(t => t.id === submission.template_id);
+  // A walkthrough has a note per section instead of graded answers.
+  const walkthrough = isWalkthrough(submission);
+  const notes = walkthrough ? walkthroughNotes(template, submission) : [];
   const counts = answerCounts(submission);
   const score = submissionScore(submission);
   const isQaViewer = user?.user_type === 'admin' || user?.department_name === 'Quality Assurance';
@@ -96,7 +100,7 @@ const SubmissionDetail = forwardRef(function SubmissionDetail(
   // it to grade and verify) but can switch to the same summary a store sees
   // via the toggle below — e.g. to generate that condensed version
   // themselves. A store viewer has no toggle: summary is the only option.
-  const qualifiesForSummary = !!template?.requires_audit_type && !isMysteryShopperTemplate;
+  const qualifiesForSummary = !!template?.requires_audit_type && !isMysteryShopperTemplate && !walkthrough;
   // QA checklists don't record location — also hidden for older QA
   // submissions that captured one before that changed.
   const showLocation = !!submission.location && !template?.requires_audit_type;
@@ -235,8 +239,9 @@ const SubmissionDetail = forwardRef(function SubmissionDetail(
       if (submission.brand) drawInfoField('Branch / Brand', brandWrapped, margin + 56);
       drawInfoField(auditDateLabel, auditDateText, pageW - margin - 55);
 
-      // YES/NO/NA item counts, on the detailed export only.
-      if (!useSummaryView) {
+      // YES/NO/NA item counts, on the detailed export only (a walkthrough
+      // has none).
+      if (!useSummaryView && !walkthrough) {
         doc.setFont('helvetica', 'bold');
         doc.setFontSize(8);
         doc.setTextColor(22, 163, 74);
@@ -261,6 +266,15 @@ const SubmissionDetail = forwardRef(function SubmissionDetail(
       }
 
       y += boxHeight + 4;
+
+      if (walkthrough) {
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(8);
+        doc.setTextColor(51, 65, 85);
+        doc.text('AUDIT TYPE: WALKTHROUGH', margin + 1, y + 3);
+        doc.setFont('helvetica', 'normal');
+        y += 8;
+      }
 
       // Item photos — shared by both the detailed and summary section renderers below
       const drawItemPhotoGrid = async (urls) => {
@@ -293,20 +307,42 @@ const SubmissionDetail = forwardRef(function SubmissionDetail(
         y += imgH + 4;
       };
 
+      // A section heading, with room for its first line so it isn't left
+      // alone at the foot of a page.
+      const drawSectionHeading = (title) => {
+        addPageIfNeeded(20);
+        doc.setFillColor(241, 245, 249);
+        doc.setDrawColor(226, 232, 240);
+        doc.roundedRect(margin, y, contentW, 8, 1.5, 1.5, 'FD');
+        doc.setTextColor(51, 65, 85);
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(8);
+        drawPdfText(doc, title?.toUpperCase() || '', margin + 3, y + 5.5);
+        y += 10;
+      };
+
       // Sections
-      if (template?.sections) {
-        for (const { sec, items, hasDeviation } of sectionsWithDeviations) {
-          // Room for the heading plus its first line, so it isn't left alone
-          // at the foot of a page.
-          addPageIfNeeded(20);
-          doc.setFillColor(241, 245, 249);
-          doc.setDrawColor(226, 232, 240);
-          doc.roundedRect(margin, y, contentW, 8, 1.5, 1.5, 'FD');
-          doc.setTextColor(51, 65, 85);
-          doc.setFont('helvetica', 'bold');
+      if (walkthrough) {
+        // Only the sections QA wrote a note for.
+        if (!notes.length) {
+          addPageIfNeeded(8);
+          doc.setTextColor(100, 116, 139);
+          doc.setFont('helvetica', 'italic');
           doc.setFontSize(8);
-          drawPdfText(doc, sec.title?.toUpperCase() || '', margin + 3, y + 5.5);
-          y += 10;
+          doc.text('No notes added.', margin + 2, y + 4);
+          y += 8;
+        }
+        for (const { section, note } of notes) {
+          drawSectionHeading(section.title);
+          doc.setTextColor(30, 41, 59);
+          doc.setFont('helvetica', 'normal');
+          doc.setFontSize(8.5);
+          drawLines(splitPdfText(doc, noteText(note), contentW - 4), margin + 2, { top: 3.5, bottom: 2 });
+          y += 4;
+        }
+      } else if (template?.sections) {
+        for (const { sec, items, hasDeviation } of sectionsWithDeviations) {
+          drawSectionHeading(sec.title);
 
           if (useSummaryView) {
             if (!hasDeviation) {
@@ -399,7 +435,8 @@ const SubmissionDetail = forwardRef(function SubmissionDetail(
       // Areas of Concern: each section's YES / NO / N/A in points (an item
       // worth 5 counts 5), the totals the score is worked out from, so the
       // Total row's YES ÷ (YES + NO) is the average under it.
-      const areaRows = (template?.sections || [])
+      // A walkthrough isn't graded: no Areas of Concern, Average or NCF.
+      const areaRows = (walkthrough ? [] : template?.sections || [])
         .filter(sec => sec.items?.length)
         .map(sec => {
           const row = { title: sec.title || '', yes: 0, no: 0, na: 0 };
@@ -478,24 +515,26 @@ const SubmissionDetail = forwardRef(function SubmissionDetail(
         : result === 'N/A' ? `${average} (NOT GRADED)`
         : average;
       const averageColor = result === 'PASS' ? [21, 128, 61] : result === 'FAIL' ? [185, 28, 28] : [30, 41, 59];
-      addPageIfNeeded(14);
-      doc.setFillColor(248, 250, 252);
-      doc.setDrawColor(226, 232, 240);
-      doc.roundedRect(margin, y, contentW, 11, 1.5, 1.5, 'FD');
-      doc.line(margin + contentW / 2, y + 2, margin + contentW / 2, y + 9);
-      const drawTotal = (label, value, color, x) => {
-        doc.setFont('helvetica', 'bold');
-        doc.setFontSize(8);
-        doc.setTextColor(100, 116, 139);
-        doc.text(label, x, y + 7);
-        const valueX = x + doc.getTextWidth(label) + 2.5;
-        doc.setFontSize(10.5);
-        doc.setTextColor(...color);
-        doc.text(value, valueX, y + 7.1);
-      };
-      drawTotal('AVERAGE:', averageText, averageColor, margin + 5);
-      drawTotal('NCF:', String(counts.no), [30, 41, 59], margin + contentW / 2 + 5);
-      y += 11 + 6;
+      if (!walkthrough) {
+        addPageIfNeeded(14);
+        doc.setFillColor(248, 250, 252);
+        doc.setDrawColor(226, 232, 240);
+        doc.roundedRect(margin, y, contentW, 11, 1.5, 1.5, 'FD');
+        doc.line(margin + contentW / 2, y + 2, margin + contentW / 2, y + 9);
+        const drawTotal = (label, value, color, x) => {
+          doc.setFont('helvetica', 'bold');
+          doc.setFontSize(8);
+          doc.setTextColor(100, 116, 139);
+          doc.text(label, x, y + 7);
+          const valueX = x + doc.getTextWidth(label) + 2.5;
+          doc.setFontSize(10.5);
+          doc.setTextColor(...color);
+          doc.text(value, valueX, y + 7.1);
+        };
+        drawTotal('AVERAGE:', averageText, averageColor, margin + 5);
+        drawTotal('NCF:', String(counts.no), [30, 41, 59], margin + contentW / 2 + 5);
+        y += 11 + 6;
+      }
 
       // Extra fields
       const addTextField = (label, value) => {
@@ -620,10 +659,12 @@ const SubmissionDetail = forwardRef(function SubmissionDetail(
     <div className="space-y-5">
       <Card className="border-2 border-slate-200">
         <CardContent className="p-5 flex flex-wrap gap-6 items-center">
-          <ScoreBadge score={score} />
+          {walkthrough
+            ? <Badge className="bg-slate-100 text-slate-700 border-0 font-bold">Walkthrough</Badge>
+            : <ScoreBadge score={score} />}
           {submission.is_draft && (
             <>
-              <AuditResultBadge result={auditResult(score, template)} />
+              {!walkthrough && <AuditResultBadge result={auditResult(score, template)} />}
               <Badge className="bg-amber-100 text-amber-700 border-0 font-bold">Draft — not yet submitted</Badge>
             </>
           )}
@@ -640,7 +681,7 @@ const SubmissionDetail = forwardRef(function SubmissionDetail(
           {submission.audit_type && (
             <div>
               <p className="text-xs text-slate-500">Audit Type</p>
-              <p className="font-semibold text-slate-900 capitalize">{submission.audit_type.replace('_', '-')}</p>
+              <p className="font-semibold text-slate-900">{auditTypeLabel(submission.audit_type)}</p>
             </div>
           )}
           {submission.visit_number && (
@@ -665,11 +706,13 @@ const SubmissionDetail = forwardRef(function SubmissionDetail(
               <p className="font-semibold text-slate-900">{submission.location}</p>
             </div>
           )}
-          <div className="flex gap-3 text-sm">
-            <span className="text-green-600 font-bold">✓ {counts.yes} YES</span>
-            <span className="text-red-500 font-bold">✗ {counts.no} NO</span>
-            <span className="text-slate-400 font-bold">— {counts.na} N/A</span>
-          </div>
+          {!walkthrough && (
+            <div className="flex gap-3 text-sm">
+              <span className="text-green-600 font-bold">✓ {counts.yes} YES</span>
+              <span className="text-red-500 font-bold">✗ {counts.no} NO</span>
+              <span className="text-slate-400 font-bold">— {counts.na} N/A</span>
+            </div>
+          )}
           <div className="ml-auto flex items-center gap-3">
             {qualifiesForSummary && isQaViewer && (
               <div className="flex items-center rounded-lg border border-slate-200 bg-slate-50 p-0.5">
@@ -699,7 +742,20 @@ const SubmissionDetail = forwardRef(function SubmissionDetail(
         </CardContent>
       </Card>
 
-      {useSummaryView ? (
+      {walkthrough ? (
+        <Card className="border-2 border-slate-200">
+          <CardContent className="p-5 space-y-5">
+            {notes.length === 0 ? (
+              <p className="text-sm text-slate-500 italic">No notes added.</p>
+            ) : notes.map(({ section, note }) => (
+              <div key={section.id}>
+                <p className="text-sm font-bold uppercase tracking-wide text-[#1fd655] mb-1.5">{section.title}</p>
+                <p className="text-sm text-slate-800 whitespace-pre-wrap break-words">{noteText(note)}</p>
+              </div>
+            ))}
+          </CardContent>
+        </Card>
+      ) : useSummaryView ? (
         <Card className="border-2 border-slate-200">
           <CardContent className="p-5 space-y-5">
             {sectionsWithDeviations.map(({ sec, items, hasDeviation }) => (

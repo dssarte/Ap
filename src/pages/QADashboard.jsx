@@ -1,24 +1,31 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { base44 } from '@/api/base44Client';
 import { useQuery } from '@tanstack/react-query';
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   Loader2, Store as StoreIcon, TrendingUp, TrendingDown, Minus, AlertTriangle, ShieldAlert, Clock, CheckCircle2,
-  Ticket as TicketIcon, CalendarDays, MapPin, ListChecks, X, FileText,
+  Ticket as TicketIcon, CalendarDays, MapPin, ListChecks, X, FileText, NotebookPen,
 } from "lucide-react";
 import { LineChart, Line, BarChart, Bar, Cell, ReferenceLine, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
 import moment from 'moment';
 import jsPDF from 'jspdf';
-import { auditBusinessDayKey, formatPHDate } from '@/lib/dateUtils';
+import { auditBusinessDayKey, formatPHDate, formatPHDateTime } from '@/lib/dateUtils';
 import { formatScore, isPassFailGraded } from '@/lib/auditScore';
 import { drawPdfText, splitPdfText } from '@/lib/pdfText';
 import { QA_LOGO_URL, brandLogoUrl, drawQaPdfHeader } from '@/lib/qaPdfHeader';
 import { computeFrontCover } from '@/components/store-ranking/FrontCoverModal';
 import ChipDetailModal from '@/components/store-ranking/ChipDetailModal';
 import TemplateMultiSelect from '@/components/audit/TemplateMultiSelect';
+import SubmissionDetail from '@/components/audit/SubmissionDetail';
+import TablePagination from '@/components/TablePagination';
+import { usePagination } from '@/hooks/usePagination';
+import { isNonStoreTemplate } from '@/lib/checklistCategories';
+import { labelOwnership, storeOwnership } from '@/lib/storeOwnership';
+import { auditTypeLabel, isWalkthrough, offersWalkthrough } from '@/lib/auditTypes';
 
 const VISIT_OPTIONS = [
   { value: 'all', label: 'All Visits' },
@@ -43,7 +50,57 @@ async function fetchImageBase64(url) {
 
 const DEFAULT_PASS_THRESHOLD = 75;
 const OPEN_TICKET_STATUSES = new Set(['open', 'in_progress', 'pending']);
-const AUDIT_TYPE_LABELS = { unannounced: 'Unannounced', follow_up: 'Follow-up', spot: 'Spot' };
+
+// The page shows either the graded Audits (scores, ranking, charts) or the
+// Walkthroughs, which aren't graded: just a list of them to open and read.
+const VIEW_TABS = [
+  { value: 'audits', label: 'Audits' },
+  { value: 'walkthroughs', label: 'Walkthroughs' },
+];
+
+const OWNERSHIP_TABS = [
+  { value: 'all', label: 'All stores' },
+  { value: 'corporate', label: 'Corporate' },
+  { value: 'franchise', label: 'Franchise' },
+];
+
+// Audit Type Mix bars. The first three always show; the rest only when an
+// audit in range has that type.
+const AUDIT_TYPE_MIX = [
+  { key: 'unannounced', color: 'bg-blue-500' },
+  { key: 'follow_up', color: 'bg-purple-500' },
+  { key: 'spot', color: 'bg-cyan-500' },
+  { key: 'first_facility', color: 'bg-indigo-500' },
+  { key: 'second_facility', color: 'bg-teal-500' },
+  { key: 'reassessment', color: 'bg-amber-500' },
+];
+
+const lowerName = (value) => String(value || '').trim().toLowerCase();
+
+// Corporate / Franchise narrow the page to store audits on stores of that
+// kind. A facility or department checklist (commissary, warehouse, head
+// office) has no owner, so it only shows under All stores.
+function brandsForOwnership(brands, stores, ownership) {
+  if (ownership === 'all') return brands;
+  const brandIds = new Set(stores.filter(s => storeOwnership(s) === ownership).map(s => s.brand_id));
+  return brands.filter(b => brandIds.has(b.id));
+}
+
+// Checklists for stores of that kind: any store checklist without store
+// restrictions, or one scoped to at least one such store.
+function templatesForOwnership(templates, stores, ownership) {
+  if (ownership === 'all') return templates;
+  const ownershipByName = new Map(stores.map(s => [lowerName(s.store_name), storeOwnership(s)]));
+  return templates.filter(t => {
+    if (isNonStoreTemplate(t)) return false;
+    const restrictions = t.store_restrictions?.length > 0
+      ? t.store_restrictions
+      : t.store_name ? [{ store_name: t.store_name, brand_id: t.brand_id }] : [];
+    return restrictions.length === 0 || restrictions.some(r => (r.store_name
+      ? ownershipByName.get(lowerName(r.store_name)) === ownership
+      : stores.some(s => s.brand_id === r.brand_id && storeOwnership(s) === ownership)));
+  });
+}
 
 // Fixed, absolute score bands (not relative to each store's own pass
 // threshold) — QA wants one consistent network-wide cutoff everyone can
@@ -60,8 +117,7 @@ function classifyStatus(avgScore) {
 }
 
 // A location whose audits are all on checklists that aren't graded
-// pass/fail (pass mark 0, e.g. the Mayon Daily Walkthrough) — kept out of
-// the bands above and their counts.
+// pass/fail (pass mark 0) — kept out of the bands above and their counts.
 const UNGRADED_STATUS = { key: 'ungraded', label: 'N/A', icon: Minus, text: 'text-slate-500', badge: 'bg-slate-100 text-slate-600 border-slate-200', solid: 'bg-slate-400', ring: '#94a3b8', hint: 'Not graded pass/fail' };
 
 const ACTION_BY_STATUS = {
@@ -106,7 +162,7 @@ function buildAuditHistory(submissions, passThreshold, ungradedTemplateIds) {
       score: Number(s.score) || 0,
       // null = not graded pass/fail (shows N/A)
       pass: ungradedTemplateIds.has(s.template_id) || passThreshold == null ? null : (Number(s.score) || 0) >= passThreshold,
-      auditType: s.audit_type ? AUDIT_TYPE_LABELS[s.audit_type] || s.audit_type : null,
+      auditType: auditTypeLabel(s.audit_type) || null,
       templateTitle: s.template_title || null,
     }));
 }
@@ -134,6 +190,13 @@ function ScoreRing({ score, color, size = 110, strokeWidth = 11 }) {
 
 export default function QADashboard() {
   const [user, setUser] = useState(null);
+  // Opens on Audits for All stores, so the page loads straight away.
+  const [view, setView] = useState('audits'); // 'audits' | 'walkthroughs'
+  const [ownership, setOwnership] = useState('all'); // 'all' | 'corporate' | 'franchise'
+  const [walkthroughTemplateId, setWalkthroughTemplateId] = useState('all');
+  const [openWalkthrough, setOpenWalkthrough] = useState(null);
+  const [exportingWalkthroughPdf, setExportingWalkthroughPdf] = useState(false);
+  const walkthroughDetailRef = useRef(null);
   const [selectedBrandId, setSelectedBrandId] = useState('all');
   const [selectedTemplateIds, setSelectedTemplateIds] = useState([]); // [] = all QA templates
   const [selectedVisitNumber, setSelectedVisitNumber] = useState('all');
@@ -206,17 +269,42 @@ export default function QADashboard() {
     [templates]
   );
 
-  const visibleStores = useMemo(() => {
-    if (selectedBrandId === 'all') return stores;
-    return stores.filter(s => s.brand_id === selectedBrandId);
-  }, [stores, selectedBrandId]);
+  const visibleStores = useMemo(() => stores.filter(s => (
+    (selectedBrandId === 'all' || s.brand_id === selectedBrandId)
+    && (ownership === 'all' || storeOwnership(s) === ownership)
+  )), [stores, selectedBrandId, ownership]);
+
+  const brandOptions = useMemo(
+    () => brandsForOwnership(brands, stores, ownership),
+    [brands, stores, ownership]
+  );
 
   // Template options for the filter — just the QA checklists this
-  // dashboard already scopes to, not every template in the system.
-  const qaTemplatesList = useMemo(
+  // dashboard already scopes to (narrowed to the picked store kind), not
+  // every template in the system.
+  const allQaTemplates = useMemo(
     () => templates.filter(t => qaTemplateIds.has(t.id)),
     [templates, qaTemplateIds]
   );
+  const qaTemplatesList = useMemo(
+    () => templatesForOwnership(allQaTemplates, stores, ownership),
+    [allQaTemplates, stores, ownership]
+  );
+
+  // A brand or checklist picked earlier stays picked only if it still
+  // applies to the new store kind.
+  const changeOwnership = (value) => {
+    setOwnership(value);
+    if (selectedBrandId !== 'all' && !brandsForOwnership(brands, stores, value).some(b => b.id === selectedBrandId)) {
+      setSelectedBrandId('all');
+    }
+    const stillOffered = new Set(templatesForOwnership(allQaTemplates, stores, value).map(t => t.id));
+    setSelectedTemplateIds(ids => ids.filter(id => stillOffered.has(id)));
+  };
+
+  // Corporate or franchise for a submission's "Brand - Store" label — the
+  // Audit Dashboard's rule, so the two agree.
+  const ownershipOf = useMemo(() => labelOwnership(stores), [stores]);
 
   // The Visit filter only makes sense once a checklist that actually asks
   // for one is in play — shown whenever that's true of the current
@@ -231,7 +319,11 @@ export default function QADashboard() {
   }, [qaTemplatesList, selectedTemplateIds]);
 
   const filtered = useMemo(() => {
-    let subs = submissions.filter(s => s.brand && qaTemplateIds.has(s.template_id) && s.score != null);
+    // Walkthroughs aren't graded: they never count toward any number here.
+    let subs = submissions.filter(s => s.brand && qaTemplateIds.has(s.template_id) && s.score != null && !isWalkthrough(s));
+    if (ownership !== 'all') {
+      subs = subs.filter(s => !isNonStoreTemplate(templatesById[s.template_id]) && ownershipOf(s.brand) === ownership);
+    }
     if (selectedBrandId !== 'all') {
       const brand = brands.find(b => b.id === selectedBrandId);
       if (brand) subs = subs.filter(s => s.brand.startsWith(brand.brand_name));
@@ -243,7 +335,7 @@ export default function QADashboard() {
       subs = subs.filter(s => (s.visit_number || '') === selectedVisitNumber);
     }
     return subs;
-  }, [submissions, qaTemplateIds, brands, selectedBrandId, selectedTemplateIds, templatesInPlayHaveVisit, selectedVisitNumber]);
+  }, [submissions, qaTemplateIds, ownership, ownershipOf, templatesById, brands, selectedBrandId, selectedTemplateIds, templatesInPlayHaveVisit, selectedVisitNumber]);
 
   const ticketsBySubmissionId = useMemo(() => {
     const map = new Map();
@@ -373,12 +465,14 @@ export default function QADashboard() {
   }, [trendData]);
 
   // Per-checklist (template) performance network-wide — which QA checklist
-  // type is struggling the most, across every store using it.
+  // type is struggling the most, across every store using it. Each row keeps
+  // its checklist's pass mark so the chart can colour its bar: green at or
+  // above it, red below, grey for a checklist that isn't graded pass/fail.
   const checklistRows = useMemo(() => {
     const groups = {};
     filtered.forEach(s => {
       const key = s.template_id;
-      if (!groups[key]) groups[key] = { title: s.template_title, yes: 0, no: 0, audits: 0, passing: 0, threshold: templateThresholds[key] ?? DEFAULT_PASS_THRESHOLD };
+      if (!groups[key]) groups[key] = { title: s.template_title, yes: 0, no: 0, audits: 0, passing: 0, threshold: templateThresholds[key] ?? DEFAULT_PASS_THRESHOLD, graded: !ungradedTemplateIds.has(key) };
       groups[key].yes += Number(s.yes_count || 0);
       groups[key].no += Number(s.no_count || 0);
       groups[key].audits += 1;
@@ -389,8 +483,10 @@ export default function QADashboard() {
       avg: (g.yes + g.no) > 0 ? (g.yes / (g.yes + g.no)) * 100 : 0,
       passRate: g.audits ? (g.passing / g.audits) * 100 : 0,
       audits: g.audits,
+      threshold: g.threshold,
+      graded: g.graded,
     })).sort((a, b) => a.avg - b.avg);
-  }, [filtered, templateThresholds]);
+  }, [filtered, templateThresholds, ungradedTemplateIds]);
 
   // Every NO-answer item network-wide, ranked by how often it recurs —
   // feeds both "Top Recurring" (systemic, high-count issues) and "Low
@@ -434,14 +530,30 @@ export default function QADashboard() {
     [noItemStats]
   );
 
-  // Audit Type mix (Unannounced / Follow-up / Spot) across QA checklists
-  // that ask for one.
+  // Audit Type mix (Unannounced / Follow-up / Spot, First / Second Facility
+  // Audit, …) across QA checklists that ask for one.
   const auditTypeMix = useMemo(() => {
-    const counts = { unannounced: 0, follow_up: 0, spot: 0 };
+    const counts = Object.fromEntries(AUDIT_TYPE_MIX.map(t => [t.key, 0]));
     filtered.forEach(s => { if (counts[s.audit_type] !== undefined) counts[s.audit_type] += 1; });
-    const total = counts.unannounced + counts.follow_up + counts.spot;
-    return { ...counts, total };
+    const total = Object.values(counts).reduce((sum, count) => sum + count, 0);
+    return { counts, total };
   }, [filtered]);
+
+  // Walkthroughs in range, newest first, for the Walkthroughs view.
+  const walkthroughs = useMemo(() => submissions
+    .filter(isWalkthrough)
+    .sort((a, b) => new Date(b.submission_date || b.created_date) - new Date(a.submission_date || a.created_date)),
+  [submissions]);
+  // The checklists that offer a Walkthrough (or have one in range).
+  const walkthroughTemplates = useMemo(() => {
+    const used = new Set(walkthroughs.map(s => s.template_id));
+    return templates.filter(t => offersWalkthrough(t) || used.has(t.id));
+  }, [templates, walkthroughs]);
+  const shownWalkthroughs = useMemo(
+    () => (walkthroughTemplateId === 'all' ? walkthroughs : walkthroughs.filter(s => s.template_id === walkthroughTemplateId)),
+    [walkthroughs, walkthroughTemplateId]
+  );
+  const walkthroughPages = usePagination(shownWalkthroughs, 20);
 
   const topAlerts = useMemo(() => {
     const alerts = [];
@@ -461,7 +573,11 @@ export default function QADashboard() {
     return alerts.slice(0, 8);
   }, [storeRows, storesNotAudited]);
 
-  const brandLabel = selectedBrandId === 'all' ? 'All Brands' : (brands.find(b => b.id === selectedBrandId)?.brand_name || 'All Brands');
+  // Chart titles name the store kind too, once one is picked.
+  const brandLabel = [
+    ownership === 'all' ? null : OWNERSHIP_TABS.find(o => o.value === ownership)?.label,
+    selectedBrandId === 'all' ? 'All Brands' : (brands.find(b => b.id === selectedBrandId)?.brand_name || 'All Brands'),
+  ].filter(Boolean).join(' · ');
 
   // Exports exactly what the Store Detail panel shows — status/score summary,
   // the full audit history (one row per individual audit, not blended), the
@@ -697,35 +813,82 @@ export default function QADashboard() {
         </div>
       </div>
 
+      {/* Audits or Walkthroughs, then (for Audits) which stores */}
+      <div className="flex flex-wrap items-center gap-3">
+        <Tabs value={view} onValueChange={setView} className="max-w-full">
+          <div className="overflow-x-auto">
+            <TabsList aria-label="Audits or walkthroughs" className="flex h-auto w-max gap-1 rounded-xl border border-slate-200 bg-white p-1 shadow-sm">
+              {VIEW_TABS.map(tab => (
+                <TabsTrigger key={tab.value} value={tab.value} className="rounded-lg px-4 h-9 text-slate-600 transition-all hover:text-slate-900 data-[state=active]:bg-[#1fd655] data-[state=active]:text-slate-900 data-[state=active]:font-bold data-[state=active]:shadow-sm">
+                  {tab.label}
+                  {tab.value === 'walkthroughs' && walkthroughs.length > 0 && (
+                    <span className="ml-1.5 text-xs font-normal opacity-70">{walkthroughs.length}</span>
+                  )}
+                </TabsTrigger>
+              ))}
+            </TabsList>
+          </div>
+        </Tabs>
+        {view === 'audits' && (
+          <Tabs value={ownership} onValueChange={changeOwnership} className="max-w-full">
+            <div className="overflow-x-auto">
+              <TabsList aria-label="Store ownership" className="flex h-auto w-max gap-1 rounded-xl border border-slate-200 bg-white p-1 shadow-sm">
+                {OWNERSHIP_TABS.map(option => (
+                  <TabsTrigger key={option.value} value={option.value} className="rounded-lg px-4 h-9 text-slate-600 transition-all hover:text-slate-900 data-[state=active]:bg-[#1fd655] data-[state=active]:text-slate-900 data-[state=active]:font-bold data-[state=active]:shadow-sm">
+                    {option.label}
+                  </TabsTrigger>
+                ))}
+              </TabsList>
+            </div>
+          </Tabs>
+        )}
+      </div>
+
       <div className="app-filter-bar">
-        <Select value={selectedBrandId} onValueChange={setSelectedBrandId}>
-          <SelectTrigger className="w-52 h-9">
-            <SelectValue placeholder="All Brands" />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="all">All Brands</SelectItem>
-            {brands.map(b => (
-              <SelectItem key={b.id} value={b.id}>{b.brand_name}</SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
+        {view === 'audits' ? (
+          <>
+            <Select value={selectedBrandId} onValueChange={setSelectedBrandId}>
+              <SelectTrigger className="w-52 h-9">
+                <SelectValue placeholder="All Brands" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All Brands</SelectItem>
+                {brandOptions.map(b => (
+                  <SelectItem key={b.id} value={b.id}>{b.brand_name}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
 
-        <TemplateMultiSelect
-          templates={qaTemplatesList}
-          selected={selectedTemplateIds}
-          onChange={setSelectedTemplateIds}
-          maxSelected={null}
-          placeholder="All Checklists"
-        />
+            <TemplateMultiSelect
+              templates={qaTemplatesList}
+              selected={selectedTemplateIds}
+              onChange={setSelectedTemplateIds}
+              maxSelected={null}
+              placeholder="All Checklists"
+            />
 
-        {templatesInPlayHaveVisit && (
-          <Select value={selectedVisitNumber} onValueChange={setSelectedVisitNumber}>
-            <SelectTrigger className="w-44 h-9">
-              <SelectValue placeholder="All Visits" />
+            {templatesInPlayHaveVisit && (
+              <Select value={selectedVisitNumber} onValueChange={setSelectedVisitNumber}>
+                <SelectTrigger className="w-44 h-9">
+                  <SelectValue placeholder="All Visits" />
+                </SelectTrigger>
+                <SelectContent>
+                  {VISIT_OPTIONS.map(opt => (
+                    <SelectItem key={opt.value} value={opt.value}>{opt.label}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            )}
+          </>
+        ) : (
+          <Select value={walkthroughTemplateId} onValueChange={setWalkthroughTemplateId}>
+            <SelectTrigger className="w-full h-9 sm:w-80">
+              <SelectValue placeholder="All walkthrough checklists" />
             </SelectTrigger>
             <SelectContent>
-              {VISIT_OPTIONS.map(opt => (
-                <SelectItem key={opt.value} value={opt.value}>{opt.label}</SelectItem>
+              <SelectItem value="all">All walkthrough checklists</SelectItem>
+              {walkthroughTemplates.map(t => (
+                <SelectItem key={t.id} value={t.id}>{t.title}</SelectItem>
               ))}
             </SelectContent>
           </Select>
@@ -748,7 +911,57 @@ export default function QADashboard() {
         </div>
       </div>
 
-      {isLoading ? (
+      {view === 'walkthroughs' ? (
+        isLoading ? (
+          <div className="flex justify-center py-20"><Loader2 className="w-6 h-6 animate-spin text-slate-400" /></div>
+        ) : shownWalkthroughs.length === 0 ? (
+          <Card className="border-2 border-dashed border-slate-200">
+            <CardContent className="py-16 text-center">
+              <NotebookPen className="w-12 h-12 text-slate-300 mx-auto mb-3" />
+              <p className="text-slate-400">No walkthroughs found for the selected filters.</p>
+            </CardContent>
+          </Card>
+        ) : (
+          <Card className="border-2 border-slate-200">
+            <CardContent className="p-0">
+              <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 border-b border-slate-100 px-5 py-4">
+                <p className="font-bold text-slate-900">Walkthroughs</p>
+                <p className="text-xs text-slate-400">
+                  {shownWalkthroughs.length} in this range
+                </p>
+              </div>
+              <ul className="divide-y divide-slate-100">
+                {walkthroughPages.pageItems.map(s => (
+                  <li key={s.id}>
+                    <button
+                      type="button"
+                      onClick={() => setOpenWalkthrough(s)}
+                      className="flex w-full flex-col gap-1 px-5 py-3 text-left transition-colors hover:bg-slate-50 sm:flex-row sm:items-center sm:gap-4"
+                    >
+                      <span className="text-xs font-semibold text-slate-500 sm:w-40 sm:shrink-0">
+                        {formatPHDateTime(s.submission_date || s.created_date)}
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-sm font-semibold text-slate-900">{s.brand || '—'}</span>
+                        <span className="block truncate text-xs text-slate-500">{s.template_title}</span>
+                      </span>
+                      <span className="text-xs text-slate-500 sm:max-w-[14rem] sm:truncate sm:text-right">
+                        By {s.submitted_by_name || s.submitted_by_email}
+                      </span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+              <TablePagination
+                page={walkthroughPages.page}
+                totalPages={walkthroughPages.totalPages}
+                onPageChange={walkthroughPages.setPage}
+                className="border-t border-slate-100 px-5 py-3"
+              />
+            </CardContent>
+          </Card>
+        )
+      ) : isLoading ? (
         <div className="flex justify-center py-20"><Loader2 className="w-6 h-6 animate-spin text-slate-400" /></div>
       ) : storeRows.length === 0 ? (
         <Card className="border-2 border-dashed border-slate-200">
@@ -952,7 +1165,7 @@ export default function QADashboard() {
                     <Tooltip formatter={(v) => `${v.toFixed(1)}%`} />
                     <Bar dataKey="avg" name="Avg Score" radius={[0, 4, 4, 0]}>
                       {checklistRows.map((row, i) => (
-                        <Cell key={i} fill={row.avg >= row.threshold ? '#1fd655' : '#ef4444'} />
+                        <Cell key={i} fill={!row.graded ? '#94a3b8' : row.avg >= row.threshold ? '#1fd655' : '#ef4444'} />
                       ))}
                     </Bar>
                   </BarChart>
@@ -967,17 +1180,13 @@ export default function QADashboard() {
                   <p className="text-sm text-slate-400 py-6 text-center">No QA checklists in this range ask for an Audit Type.</p>
                 ) : (
                   <ul className="space-y-3">
-                    {[
-                      { key: 'unannounced', label: 'Unannounced', color: 'bg-blue-500' },
-                      { key: 'follow_up', label: 'Follow-up', color: 'bg-purple-500' },
-                      { key: 'spot', label: 'Spot', color: 'bg-cyan-500' },
-                    ].map(t => {
-                      const pct = auditTypeMix.total ? (auditTypeMix[t.key] / auditTypeMix.total) * 100 : 0;
+                    {AUDIT_TYPE_MIX.filter((t, i) => i < 3 || auditTypeMix.counts[t.key] > 0).map(t => {
+                      const pct = auditTypeMix.total ? (auditTypeMix.counts[t.key] / auditTypeMix.total) * 100 : 0;
                       return (
                         <li key={t.key}>
                           <div className="flex items-center justify-between text-xs mb-1">
-                            <span className="font-semibold text-slate-600">{t.label}</span>
-                            <span className="text-slate-400">{auditTypeMix[t.key]} ({pct.toFixed(0)}%)</span>
+                            <span className="font-semibold text-slate-600">{auditTypeLabel(t.key)}</span>
+                            <span className="text-slate-400">{auditTypeMix.counts[t.key]} ({pct.toFixed(0)}%)</span>
                           </div>
                           <div className="h-2 rounded-full bg-slate-100 overflow-hidden">
                             <div className={`h-full ${t.color}`} style={{ width: `${pct}%` }} />
@@ -1279,6 +1488,35 @@ export default function QADashboard() {
               );
             })}
           </ul>
+        </DialogContent>
+      </Dialog>
+
+      {/* A walkthrough opened from the list: its notes per section, with PDF export */}
+      <Dialog open={!!openWalkthrough} onOpenChange={(open) => { if (!open) setOpenWalkthrough(null); }}>
+        <DialogContent className="max-w-3xl max-h-[90vh] p-0 gap-0 overflow-hidden flex flex-col">
+          <DialogHeader className="flex-row items-center justify-between gap-3 space-y-0 p-4 pb-3 pr-10 sm:p-6 sm:pb-4 sm:pr-12">
+            <DialogTitle className="text-2xl truncate min-w-0">{openWalkthrough?.template_title}</DialogTitle>
+            <Button
+              onClick={() => walkthroughDetailRef.current?.exportPdf()}
+              disabled={exportingWalkthroughPdf}
+              className="bg-[#1fd655] hover:bg-[#1bc14c] text-slate-900 font-bold gap-2 shrink-0"
+            >
+              {exportingWalkthroughPdf ? <Loader2 className="w-4 h-4 animate-spin" /> : <FileText className="w-4 h-4" />}
+              Export PDF
+            </Button>
+          </DialogHeader>
+          <div className="flex-1 overflow-y-auto p-4 pt-0 pr-3 sm:p-6 sm:pt-0 sm:pr-5">
+            {openWalkthrough && (
+              <SubmissionDetail
+                ref={walkthroughDetailRef}
+                submission={openWalkthrough}
+                templates={templates}
+                user={user}
+                hideExportButton
+                onExportingChange={setExportingWalkthroughPdf}
+              />
+            )}
+          </div>
         </DialogContent>
       </Dialog>
     </div>

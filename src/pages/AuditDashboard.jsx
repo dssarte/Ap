@@ -29,7 +29,8 @@ import { exportSheetsToExcel } from '@/lib/exportExcel';
 import { exportSheetsToXlsx } from '@/lib/exportXlsx';
 import { auditBusinessDayKey, formatPHDateTime } from '@/lib/dateUtils';
 import { formatScore, answerCounts, isPassFailGraded, STORE_PASS_THRESHOLD } from '@/lib/auditScore';
-import { isQaConductedTemplate, normalizeChecklistCategory, QA_AUDITS_VISIBLE_TO_STORES } from '@/lib/checklistCategories';
+import { isQaConductedTemplate, normalizeChecklistCategory, FACILITY_CATEGORIES, QA_AUDITS_VISIBLE_TO_STORES } from '@/lib/checklistCategories';
+import { isWalkthrough } from '@/lib/auditTypes';
 import { computeCompletion, completionCellState, completionRateScale, brandSeriesColor, roundRate, COMPLETION_TARGET } from '@/lib/checklistCompletion';
 import { OWNERSHIP_OPTIONS, storeOwnership, labelOwnership, ownershipLabel } from '@/lib/storeOwnership';
 import { usePagination } from '@/hooks/usePagination';
@@ -52,9 +53,6 @@ const todayInManila = () => moment().utcOffset(8).format('YYYY-MM-DD');
 // A full date a person meant — not the year 0002 a date box briefly holds
 // while 2026 is typed into it.
 const isRealDay = (day) => /^\d{4}-\d{2}-\d{2}$/.test(day) && day >= '2020-01-01' && day <= '2100-12-31';
-
-// QA checklists for facilities, never for a store's own results.
-const FACILITY_CATEGORIES = new Set(['commissary', 'warehouse', 'mayon']);
 
 // A template's store scoping: its store_restrictions list, or the single
 // store_name/brand_id/store_id fields older templates still use.
@@ -287,9 +285,9 @@ export default function AuditDashboard() {
   });
   const templates = useMemo(() => templateDefinitions.filter(t => t.is_active === true), [templateDefinitions]);
 
-  // Checklists that aren't graded pass/fail (pass mark 0, e.g. the Mayon
-  // Daily Walkthrough) — their PASS/FAIL shows N/A wherever it's per
-  // checklist, audit, or a store that only has those.
+  // Checklists that aren't graded pass/fail (pass mark 0) — their PASS/FAIL
+  // shows N/A wherever it's per checklist, audit, or a store that only has
+  // those.
   const ungradedTemplateIds = useMemo(
     () => new Set(templateDefinitions.filter(t => !isPassFailGraded(t)).map(t => t.id)),
     [templateDefinitions]
@@ -642,8 +640,10 @@ export default function AuditDashboard() {
     () => filterDashboardRows(answerRows, dashboardTab === 'store' ? rowFilters : { ...rowFilters, templateIds: [] }),
     [answerRows, rowFilters, dashboardTab]
   );
+  // Walkthroughs aren't graded, so they stay out of the QA Audits tab (the
+  // QA Dashboard lists them on their own).
   const qaFiltered = useMemo(
-    () => filterDashboardRows(qaSubmissions, dashboardTab === 'qa' ? rowFilters : { ...rowFilters, templateIds: [] }),
+    () => filterDashboardRows(qaSubmissions.filter(s => !isWalkthrough(s)), dashboardTab === 'qa' ? rowFilters : { ...rowFilters, templateIds: [] }),
     [qaSubmissions, rowFilters, dashboardTab]
   );
 
