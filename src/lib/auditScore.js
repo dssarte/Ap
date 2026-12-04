@@ -13,8 +13,8 @@ export const DEFAULT_PASS_THRESHOLD = 75;
 // (audit_dashboard_summary), which has the same 95 written in.
 export const STORE_PASS_THRESHOLD = 95;
 
-// A pass mark of 0 means the checklist isn't graded PASS/FAIL at all (e.g. the
-// Mayon Daily Walkthrough) — its result shows N/A; its score still shows.
+// A pass mark of 0 means the checklist isn't graded PASS/FAIL at all — its
+// result shows N/A; its score still shows.
 export function isPassFailGraded(template) {
   const threshold = template?.pass_threshold;
   return threshold == null || threshold === '' || Number(threshold) !== 0;

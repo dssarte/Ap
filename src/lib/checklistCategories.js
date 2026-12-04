@@ -43,8 +43,19 @@ export function isQaConductedTemplate(template) {
     || QA_ONLY_CATEGORIES.has(normalizeChecklistCategory(template?.checklist_category));
 }
 
+// QA checklists for facilities (commissaries, warehouses, the head office
+// building), never for a store's own results.
+export const FACILITY_CATEGORIES = new Set(['commissary', 'warehouse', 'mayon']);
+
+// A checklist about a facility or a department rather than a store — it
+// has no corporate or franchise owner.
+export function isNonStoreTemplate(template) {
+  return !!template?.requires_department
+    || FACILITY_CATEGORIES.has(normalizeChecklistCategory(template?.checklist_category));
+}
+
 // QA audits stay hidden from store users (store managers and store
 // accounts) while QA is still testing — only QA, admins and directors see
 // them. Covers the Audit Dashboard's QA Audits tab and Conduct Audit →
-// History. Set to true when QA goes live.
+// History, walkthroughs included. Set to true when QA goes live.
 export const QA_AUDITS_VISIBLE_TO_STORES = false;

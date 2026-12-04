@@ -8,8 +8,7 @@ import { usePagination } from '@/hooks/usePagination';
 import { formatScore, answerCounts, auditResult } from '@/lib/auditScore';
 import { formatPHDateTime, formatPHDateShort } from '@/lib/dateUtils';
 import { normalizeChecklistCategory } from '@/lib/checklistCategories';
-
-const AUDIT_TYPE_LABELS = { unannounced: 'Unannounced', follow_up: 'Follow-up', spot: 'Spot', reassessment: 'Re-assessment' };
+import { auditTypeLabel } from '@/lib/auditTypes';
 
 // One row per QA audit, newest first — shared by the tab's table and the
 // dashboard's Excel export. Each audit is graded against its own
@@ -26,7 +25,7 @@ export function buildQaAuditRows(submissions, templatesById) {
       return {
         submission: s,
         dateText: isMysteryShopper ? formatPHDateShort(date) : formatPHDateTime(date),
-        auditType: AUDIT_TYPE_LABELS[s.audit_type] || s.audit_type || '—',
+        auditType: auditTypeLabel(s.audit_type) || '—',
         result: auditResult(s.score, template),
         ncf: answerCounts(s).no,
       };

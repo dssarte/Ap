@@ -25,6 +25,7 @@ import { SectionLoadingSkeleton } from '@/components/PageState';
 import { useToast } from '@/components/ui/use-toast';
 import { parseMysteryShopperFile } from '@/lib/excelImport';
 import { CHECKLIST_CATEGORIES, normalizeChecklistCategory, isQaConductedTemplate, QA_AUDITS_VISIBLE_TO_STORES } from '@/lib/checklistCategories';
+import { WALKTHROUGH, auditTypeLabel, auditTypeOptions, isWalkthrough, listWithOr, walkthroughNoteCount } from '@/lib/auditTypes';
 
 function formatTimeLabel(hhmm) {
   if (!hhmm) return '';
@@ -718,12 +719,18 @@ export default function Audit() {
                         : formatPHDateTime(sub.submission_date || sub.created_date)}
                     </p>
                   </div>
-                  <ScoreBadge score={sub.score} />
-                  <div className="text-xs text-slate-400 text-right hidden sm:block">
-                    <p className="text-green-600 font-semibold">✓ {counts.yes} YES</p>
-                    <p className="text-red-500 font-semibold">✗ {counts.no} NO</p>
-                    <p className="text-slate-400">— {counts.na} N/A</p>
-                  </div>
+                  {isWalkthrough(sub) ? (
+                    <Badge className="bg-slate-100 text-slate-700 border-0 font-bold">Walkthrough</Badge>
+                  ) : (
+                    <>
+                      <ScoreBadge score={sub.score} />
+                      <div className="text-xs text-slate-400 text-right hidden sm:block">
+                        <p className="text-green-600 font-semibold">✓ {counts.yes} YES</p>
+                        <p className="text-red-500 font-semibold">✗ {counts.no} NO</p>
+                        <p className="text-slate-400">— {counts.na} N/A</p>
+                      </div>
+                    </>
+                  )}
                   {(isAdmin || isQaDeptHead) && (
                     <div className="flex items-center gap-1 flex-shrink-0" onClick={e => e.stopPropagation()}>
                       {isAdmin && (
@@ -814,7 +821,9 @@ export default function Audit() {
                             </>
                           )}
                           <span className="text-xs font-semibold text-amber-600 bg-amber-50 border border-amber-200 rounded-full px-2.5 py-1">
-                            {Object.keys(sub.answers || {}).length} answered
+                            {isWalkthrough(sub)
+                              ? `Walkthrough · ${walkthroughNoteCount(sub)} note${walkthroughNoteCount(sub) === 1 ? '' : 's'}`
+                              : `${Object.keys(sub.answers || {}).length} answered`}
                           </span>
                         </div>
                         <div className="flex items-center gap-1 flex-shrink-0" onClick={e => e.stopPropagation()}>
@@ -1010,6 +1019,19 @@ function AuditFillForm({ template, user, brands, stores, departments = [], exist
         ? `${selectedBrand.brand_name} - ${selectedStore.store_name}${selectedStore.location ? `, ${selectedStore.location}` : ''}`
         : '');
   const [auditType, setAuditType] = useState(existingSubmission?.audit_type || '');
+  // The Audit Types this checklist offers. A type a submission was saved
+  // with before its checklist's list changed (an older draft, or an admin
+  // correcting an old audit) stays pickable on that submission.
+  const auditTypeChoices = useMemo(() => {
+    const offered = auditTypeOptions(template);
+    const saved = existingSubmission?.audit_type;
+    return saved && !offered.includes(saved) ? [...offered, saved] : offered;
+  }, [template, existingSubmission?.audit_type]);
+  // A Walkthrough has one free-text note per section instead of YES / NO /
+  // N/A answers: not graded, no commitment date, no deviation or update
+  // photos. Others, Concerns and the signatures stay.
+  const isWalkthroughMode = !!template.requires_audit_type && auditType === WALKTHROUGH;
+  const [sectionNotes, setSectionNotes] = useState(existingSubmission?.section_notes || {});
   const [visitNumber, setVisitNumber] = useState(existingSubmission?.visit_number || '');
   const [commitmentDate, setCommitmentDate] = useState(existingSubmission?.commitment_date || '');
   // Mystery Shopper: the day the shopper actually visited — saved as the
@@ -1062,6 +1084,7 @@ function AuditFillForm({ template, user, brands, stores, departments = [], exist
       (draft.answers && Object.keys(draft.answers).length > 0) ||
       (draft.noComments && Object.keys(draft.noComments).length > 0) ||
       (draft.itemPhotos && Object.keys(draft.itemPhotos).length > 0) ||
+      Object.values(draft.sectionNotes || {}).some(note => String(note || '').trim()) ||
       !!draft.others?.trim() || !!draft.concernsRecs?.trim() || !!draft.updates?.trim() ||
       (draft.deviationsPhotos?.length > 0) || (draft.updatesAttachments?.length > 0) ||
       !!draft.sig1Name?.trim() || !!draft.sig1Position?.trim() || !!draft.sig2Name?.trim() || !!draft.sig2Position?.trim();
@@ -1072,16 +1095,17 @@ function AuditFillForm({ template, user, brands, stores, departments = [], exist
     selectedBrandId, selectedStoreId, answers, noComments, itemPhotos,
     others, concernsRecs, deviationsPhotos, updates, updatesAttachments,
     sig1Photo, sig1Name, sig1Position, sig2Photo, sig2Name, sig2Position,
-    conductedDate,
+    conductedDate, auditType, sectionNotes,
   };
   const hasProgress = useMemo(() =>
     Object.keys(answers).length > 0 ||
     Object.keys(noComments).length > 0 ||
     Object.keys(itemPhotos).length > 0 ||
+    Object.values(sectionNotes).some(note => String(note || '').trim()) ||
     !!others.trim() || !!concernsRecs.trim() || !!updates.trim() ||
     deviationsPhotos.length > 0 || updatesAttachments.length > 0 ||
     !!sig1Name.trim() || !!sig1Position.trim() || !!sig2Name.trim() || !!sig2Position.trim(),
-    [answers, noComments, itemPhotos, others, concernsRecs, updates, deviationsPhotos, updatesAttachments, sig1Name, sig1Position, sig2Name, sig2Position]
+    [answers, noComments, itemPhotos, sectionNotes, others, concernsRecs, updates, deviationsPhotos, updatesAttachments, sig1Name, sig1Position, sig2Name, sig2Position]
   );
   useEffect(() => {
     const t = setTimeout(() => {
@@ -1123,6 +1147,8 @@ function AuditFillForm({ template, user, brands, stores, departments = [], exist
     if (pendingDraft.sig2Name != null) setSig2Name(pendingDraft.sig2Name);
     if (pendingDraft.sig2Position != null) setSig2Position(pendingDraft.sig2Position);
     if (pendingDraft.conductedDate) setConductedDate(pendingDraft.conductedDate);
+    if (pendingDraft.auditType && auditTypeChoices.includes(pendingDraft.auditType)) setAuditType(pendingDraft.auditType);
+    if (pendingDraft.sectionNotes) setSectionNotes(pendingDraft.sectionNotes);
     setPendingDraft(null);
   };
 
@@ -1234,6 +1260,30 @@ function AuditFillForm({ template, user, brands, stores, departments = [], exist
   const weightedCount = (list, value) => list
     .filter(it => answers[it.id] === value)
     .reduce((sum, it) => sum + itemPoints(it), 0);
+  const sectionCount = template.sections?.length || 0;
+  const hasNote = (sectionId) => String(sectionNotes[sectionId] || '').trim() !== '';
+  const filledNoteCount = (template.sections || []).filter(sec => hasNote(sec.id)).length;
+  // What a walkthrough saves in place of graded answers: its notes (blank
+  // ones left out), and nothing for the parts of the form it doesn't show.
+  const walkthroughPayload = () => ({
+    answers: {},
+    score: null,
+    total_items: 0,
+    yes_count: 0,
+    no_count: 0,
+    na_count: 0,
+    no_comments: {},
+    item_photos: {},
+    section_notes: Object.fromEntries(
+      (template.sections || [])
+        .filter(sec => hasNote(sec.id))
+        .map(sec => [sec.id, String(sectionNotes[sec.id]).trimEnd()])
+    ),
+    commitment_date: null,
+    deviations_photo_urls: [],
+    updates: '',
+    updates_attachment_urls: [],
+  });
   const [collapsedSections, setCollapsedSections] = useState(() => new Set());
 
   const toggleSection = (sectionId) => {
@@ -1294,9 +1344,7 @@ function AuditFillForm({ template, user, brands, stores, departments = [], exist
     }
     if (template.requires_audit_type && !auditType) {
       setErrorItemId(null);
-      setPhotoError(isMysteryShopper
-        ? 'Please select the Audit Type (Re-assessment or Unannounced).'
-        : 'Please select the Audit Type (Unannounced, Follow-up, or Spot).');
+      setPhotoError(`Please select the Audit Type (${listWithOr(auditTypeOptions(template).map(auditTypeLabel))}).`);
       return;
     }
     if (isMysteryShopper && !conductedDate) {
@@ -1309,17 +1357,25 @@ function AuditFillForm({ template, user, brands, stores, departments = [], exist
       setPhotoError('Please select the Visit (First Visit or Second Visit).');
       return;
     }
-    const missingPhotoItem = allItems.find(it => it.photo_required && ['YES', 'NO'].includes(answers[it.id]) && !(itemPhotos[it.id]?.length > 0));
-    if (missingPhotoItem) {
-      setErrorItemId(missingPhotoItem.id);
-      setPhotoError(`Please upload a photo for: "${missingPhotoItem.label}"`);
-      return;
-    }
-    const missingReasonItem = allItems.find(it => answers[it.id] === 'NO' && !(noComments[it.id]?.trim()));
-    if (missingReasonItem) {
-      setErrorItemId(missingReasonItem.id);
-      setPhotoError(`Please provide a reason for NO: "${missingReasonItem.label}"`);
-      return;
+    if (isWalkthroughMode) {
+      if (filledNoteCount === 0) {
+        setErrorItemId(null);
+        setPhotoError('Please write a note for at least one category.');
+        return;
+      }
+    } else {
+      const missingPhotoItem = allItems.find(it => it.photo_required && ['YES', 'NO'].includes(answers[it.id]) && !(itemPhotos[it.id]?.length > 0));
+      if (missingPhotoItem) {
+        setErrorItemId(missingPhotoItem.id);
+        setPhotoError(`Please upload a photo for: "${missingPhotoItem.label}"`);
+        return;
+      }
+      const missingReasonItem = allItems.find(it => answers[it.id] === 'NO' && !(noComments[it.id]?.trim()));
+      if (missingReasonItem) {
+        setErrorItemId(missingReasonItem.id);
+        setPhotoError(`Please provide a reason for NO: "${missingReasonItem.label}"`);
+        return;
+      }
     }
     if (!sig1Name.trim() || !sig1Position.trim()) {
       setErrorItemId(null);
@@ -1338,9 +1394,10 @@ function AuditFillForm({ template, user, brands, stores, departments = [], exist
     // Capture the submitter's location (reverse-geocoded to an address) —
     // not for QA checklists, which don't record location at all.
     const submitLocation = isQaChecklist ? null : await getLocation().catch(() => null);
-    const yes = weightedCount(allItems, 'YES');
-    const no = weightedCount(allItems, 'NO');
-    const na = weightedCount(allItems, 'NA');
+    // A walkthrough has no answers, so no NO items and no concern tickets.
+    const yes = isWalkthroughMode ? 0 : weightedCount(allItems, 'YES');
+    const no = isWalkthroughMode ? 0 : weightedCount(allItems, 'NO');
+    const na = isWalkthroughMode ? 0 : weightedCount(allItems, 'NA');
     const answered = yes + no;
     const score = answered > 0 ? roundScore((yes / answered) * 100) : 0;
 
@@ -1374,6 +1431,7 @@ function AuditFillForm({ template, user, brands, stores, departments = [], exist
       signature2_name: sig2Name.trim(),
       signature2_position: sig2Position.trim(),
     };
+    if (isWalkthroughMode) Object.assign(payload, walkthroughPayload());
 
     // A Mystery Shopper audit is dated by the shopper's visit; otherwise only
     // an admin correcting a submission moves its date.
@@ -1505,9 +1563,9 @@ function AuditFillForm({ template, user, brands, stores, departments = [], exist
     if (!window.confirm('Are you sure you want to continue?')) return;
     setSavingDraft(true);
     try {
-      const yes = weightedCount(allItems, 'YES');
-      const no = weightedCount(allItems, 'NO');
-      const na = weightedCount(allItems, 'NA');
+      const yes = isWalkthroughMode ? 0 : weightedCount(allItems, 'YES');
+      const no = isWalkthroughMode ? 0 : weightedCount(allItems, 'NO');
+      const na = isWalkthroughMode ? 0 : weightedCount(allItems, 'NA');
       const answeredCount = yes + no;
       const score = answeredCount > 0 ? roundScore((yes / answeredCount) * 100) : 0;
 
@@ -1542,6 +1600,7 @@ function AuditFillForm({ template, user, brands, stores, departments = [], exist
         signature2_position: sig2Position.trim(),
         is_draft: true,
       };
+      if (isWalkthroughMode) Object.assign(draftPayload, walkthroughPayload());
       // A Mystery Shopper draft carries the visit date too, once it's picked.
       if (isMysteryShopper && conductedDate) draftPayload.submission_date = manilaNoon(conductedDate);
 
@@ -1567,7 +1626,9 @@ function AuditFillForm({ template, user, brands, stores, departments = [], exist
   };
 
   const answered = allItems.filter(it => answers[it.id]).length;
-  const progress = allItems.length > 0 ? Math.round((answered / allItems.length) * 100) : 0;
+  const progress = isWalkthroughMode
+    ? (sectionCount > 0 ? Math.round((filledNoteCount / sectionCount) * 100) : 0)
+    : (allItems.length > 0 ? Math.round((answered / allItems.length) * 100) : 0);
 
   return (
     <div className="space-y-5">
@@ -1704,18 +1765,9 @@ function AuditFillForm({ template, user, brands, stores, departments = [], exist
                     <SelectValue placeholder="Select audit type..." />
                   </SelectTrigger>
                   <SelectContent>
-                    {isMysteryShopper ? (
-                      <>
-                        <SelectItem value="reassessment">Re-assessment</SelectItem>
-                        <SelectItem value="unannounced">Unannounced</SelectItem>
-                      </>
-                    ) : (
-                      <>
-                        <SelectItem value="unannounced">Unannounced</SelectItem>
-                        <SelectItem value="follow_up">Follow-up</SelectItem>
-                        <SelectItem value="spot">Spot</SelectItem>
-                      </>
-                    )}
+                    {auditTypeChoices.map(code => (
+                      <SelectItem key={code} value={code}>{auditTypeLabel(code)}</SelectItem>
+                    ))}
                   </SelectContent>
                 </Select>
               </div>
@@ -1746,7 +1798,7 @@ function AuditFillForm({ template, user, brands, stores, departments = [], exist
                 </Select>
               </div>
             )}
-            {template.requires_commitment_date && (
+            {template.requires_commitment_date && !isWalkthroughMode && (
               <div className="flex items-center gap-3">
                 <label className="text-sm font-semibold text-slate-700 whitespace-nowrap">Commitment Date:</label>
                 <input
@@ -1781,18 +1833,22 @@ function AuditFillForm({ template, user, brands, stores, departments = [], exist
         <div className="flex items-center justify-between gap-3">
           <div className="min-w-0 flex-1">
             <div className="mb-2 flex items-center justify-between gap-3">
-              <span className="text-sm font-semibold text-slate-700">Checklist progress</span>
+              <span className="text-sm font-semibold text-slate-700">{isWalkthroughMode ? 'Walkthrough notes' : 'Checklist progress'}</span>
               <span className="text-xs font-semibold tabular-nums text-emerald-700">{progress}%</span>
             </div>
             <div className="h-2 overflow-hidden rounded-full bg-slate-200">
               <div className="h-2 rounded-full bg-emerald-600 transition-all duration-300" style={{ width: `${progress}%` }} />
             </div>
             <div className="mt-2 flex items-center justify-between gap-3 text-xs text-slate-500">
-              <span>{answered}/{allItems.length} answered</span>
+              <span>
+                {isWalkthroughMode
+                  ? `${filledNoteCount}/${sectionCount} categories with notes`
+                  : `${answered}/${allItems.length} answered`}
+              </span>
               {hasProgress && <span className="hidden text-emerald-700 sm:inline">Draft autosaves securely</span>}
             </div>
           </div>
-          {answered < allItems.length && (
+          {!isWalkthroughMode && answered < allItems.length && (
             <Button type="button" variant="outline" size="sm" onClick={jumpToFirstUnanswered} className="shrink-0 gap-1.5 border-emerald-200 text-emerald-800 hover:bg-emerald-50">
               <ListChecks className="h-4 w-4" />
               <span className="hidden sm:inline">Next unanswered</span>
@@ -1802,8 +1858,27 @@ function AuditFillForm({ template, user, brands, stores, departments = [], exist
         </div>
       </div>
 
-      {/* Sections */}
-      {template.sections?.map(sec => {
+      {/* Sections — a walkthrough gets one note box per section instead of its items */}
+      {isWalkthroughMode && template.sections?.map(sec => (
+        <Card key={sec.id} className={`border-2 shadow-sm transition-colors ${hasNote(sec.id) ? 'border-emerald-200' : 'border-slate-200'}`}>
+          <CardHeader className="px-4 pb-2 pt-4 sm:px-5">
+            <CardTitle className="text-sm font-bold uppercase tracking-wide text-emerald-700">{sec.title}</CardTitle>
+            {sec.persons_in_charge && (
+              <p className="mt-0.5 text-[11px] text-slate-400">Persons in charge: {sec.persons_in_charge}</p>
+            )}
+          </CardHeader>
+          <CardContent className="px-4 pb-4 sm:px-5">
+            <textarea
+              className="w-full border border-slate-300 rounded-md p-2 text-sm resize-y focus:outline-none focus:border-[#1fd655]"
+              rows={4}
+              placeholder="Notes for this category (leave blank if none)..."
+              value={sectionNotes[sec.id] || ''}
+              onChange={e => setSectionNotes(current => ({ ...current, [sec.id]: e.target.value }))}
+            />
+          </CardContent>
+        </Card>
+      ))}
+      {!isWalkthroughMode && template.sections?.map(sec => {
         const sectionItems = sec.items || [];
         const sectionAnswered = sectionItems.filter((item) => answers[item.id]).length;
         const collapsed = collapsedSections.has(sec.id);
@@ -1930,7 +2005,8 @@ function AuditFillForm({ template, user, brands, stores, departments = [], exist
             />
           </div>
 
-          {/* Deviations */}
+          {/* Deviations, Updates and their photos — not part of a walkthrough */}
+          {!isWalkthroughMode && (<>
           <div className="space-y-2">
             <label className="text-sm font-semibold text-slate-700">Deviations</label>
             <div className="flex items-center gap-2">
@@ -2002,6 +2078,7 @@ function AuditFillForm({ template, user, brands, stores, departments = [], exist
               </div>
             )}
           </div>
+          </>)}
 
           {/* Signatures */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-6 pt-2">
@@ -2052,7 +2129,7 @@ function AuditFillForm({ template, user, brands, stores, departments = [], exist
         )}
         <Button
           onClick={handleSubmit}
-          disabled={saving || savingDraft || answered === 0 || (!isStoreLocked && !brand) || submissionWindowClosed}
+          disabled={saving || savingDraft || (isWalkthroughMode ? filledNoteCount === 0 : answered === 0) || (!isStoreLocked && !brand) || submissionWindowClosed}
           className="bg-[#1fd655] hover:bg-[#1bc14c] text-slate-900 font-semibold gap-2"
         >
           {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4" />}
