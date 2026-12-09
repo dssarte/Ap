@@ -4,6 +4,7 @@ import { createPageUrl } from './utils';
 import { base44 } from '@/api/base44Client';
 import { getUserDisplayName } from '@/lib/userDisplayName';
 import { canConductAudits } from '@/lib/auditAccess';
+import { useCaparQueue } from '@/components/capar/useCaparQueue';
 import { Button } from '@/components/ui/button';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
 import {
@@ -19,6 +20,7 @@ import {
   CalendarCheck,
   ChevronDown,
   CircleHelp,
+  ClipboardCheck,
   ClipboardList,
   FileBarChart,
   Gauge,
@@ -41,6 +43,9 @@ export default function Layout({ children, currentPageName }) {
   const [pendingApprovalCount, setPendingApprovalCount] = useState(0);
   const [hasAuditAssignments, setHasAuditAssignments] = useState(false);
   const [hasUnreadTicketUpdates, setHasUnreadTicketUpdates] = useState(false);
+  // CAPARs waiting for this user (a store's to answer, an AM/OM's to verify,
+  // QA's to check), for the menu badge.
+  const caparQueue = useCaparQueue(user);
 
   useEffect(() => {
     base44.auth.me().then(setUser).catch(() => {});
@@ -164,6 +169,7 @@ export default function Layout({ children, currentPageName }) {
   const mayConductAudits = canConductAudits(user);
 
   let navItems = [{ name: 'Overview', icon: Home, page: 'Home', badge: hasUnreadTicketUpdates ? 1 : null }];
+  const caparItem = { name: 'CAPAR', icon: ClipboardCheck, page: 'Capar', badge: caparQueue.waiting.length || null };
 
   if (user?.user_type === 'store_manager') {
     // Audit Dashboard is scoped to their own stores' checklists for them —
@@ -171,6 +177,7 @@ export default function Layout({ children, currentPageName }) {
     if (user.assigned_stores?.length) {
       navItems.push(
         { name: 'Approval Queue', icon: Inbox, page: 'ApprovalQueue', badge: pendingApprovalCount || null },
+        ...(caparQueue.available ? [caparItem] : []),
         ...(mayConductAudits ? [{ name: 'Conduct Audit', icon: ClipboardList, page: 'Audit' }] : []),
         { name: 'Daily Summary', icon: CalendarCheck, page: 'DailySummary' },
         { name: 'Audit Dashboard', icon: ShieldCheck, page: 'AuditDashboard' },
@@ -222,8 +229,11 @@ export default function Layout({ children, currentPageName }) {
       // Admins also keep the operational Audit Dashboard (managing/reviewing
       // all submissions), alongside the executive QA Dashboard.
       if (isAdmin) navItems.push({ name: 'Audit Dashboard', icon: ShieldCheck, page: 'AuditDashboard' });
-      navItems.push({ name: 'QA Dashboard', icon: Gauge, page: 'QADashboard' });
+      // The dot also lights up for CAPARs waiting for QA (its CAPAR view).
+      navItems.push({ name: 'QA Dashboard', icon: Gauge, page: 'QADashboard', badge: caparQueue.role === 'qa' ? caparItem.badge : null });
     }
+    // Store accounts: their CAPARs right after Overview.
+    if (caparQueue.role === 'store' && caparQueue.available) navItems.splice(1, 0, caparItem);
   }
   navItems.push({ name: 'Help & manual', icon: BookOpen, page: 'UserManual' });
 
