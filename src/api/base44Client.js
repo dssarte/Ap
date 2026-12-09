@@ -12,6 +12,7 @@ const entityTables = {
   AuditSubmission: 'audit_submissions',
   TicketStatusHistory: 'ticket_status_history',
   StoreHoliday: 'store_holidays',
+  Capar: 'capar_reports',
 };
 
 const unwrap = ({ data, error }) => { if (error) throw error; return data; };
@@ -831,4 +832,39 @@ const integrations = { Core: {
   async SendEmail(payload) { return functions.invoke('send-email', payload); },
 }};
 
-export const base44 = { entities, auth, functions, integrations, audit: auditData, tickets: ticketWorkflows, appLogs: { logUserInApp: async () => true } };
+// CAPARs (supabase/migrations/20261204010000_capar_reports.sql). Reading goes
+// through the table, which shows each person only the CAPARs of audits they
+// can see. Every change goes through the database's step functions, which
+// check who is asking and what step the CAPAR is at.
+const caparWorkflows = {
+  async list({ statuses = null, limit = 1000 } = {}) {
+    return entityApi('Capar').filter(statuses ? { status: statuses } : {}, '-updated_date', limit);
+  },
+  get(id) {
+    return entityApi('Capar').get(id);
+  },
+  async forSubmission(submissionId) {
+    if (!submissionId) return null;
+    const rows = await entityApi('Capar').filter({ submission_id: submissionId }, null, 1);
+    return rows[0] || null;
+  },
+  // QA: open the CAPAR for a failed audit submitted before CAPARs existed.
+  async sendForSubmission(submissionId) {
+    return unwrap(await supabase.rpc('capar_send_for_submission', { p_submission_id: submissionId }));
+  },
+  // The store: save its columns, and with `submit` send them to the AM/OM.
+  async saveStore(id, items, submit = false) {
+    return unwrap(await supabase.rpc('capar_store_save', { p_capar_id: id, p_items: items, p_submit: submit }));
+  },
+  // The AM/OM: action 'save', 'submit' (verified, on to QA) or 'return' (to
+  // the store, with a reason).
+  async verifierAct(id, action, results = [], reason = null) {
+    return unwrap(await supabase.rpc('capar_verifier_act', { p_capar_id: id, p_action: action, p_results: results, p_reason: reason }));
+  },
+  // QA: action 'close' (note = remarks) or 'return' (note = the reason).
+  async qaAct(id, action, note = null) {
+    return unwrap(await supabase.rpc('capar_qa_act', { p_capar_id: id, p_action: action, p_note: note }));
+  },
+};
+
+export const base44 = { entities, auth, functions, integrations, audit: auditData, tickets: ticketWorkflows, capar: caparWorkflows, appLogs: { logUserInApp: async () => true } };

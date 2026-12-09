@@ -21,6 +21,7 @@ const AuditDashboard = lazy(() => import('./pages/AuditDashboard'));
 const QADashboard = lazy(() => import('./pages/QADashboard'));
 const DailySummary = lazy(() => import('./pages/DailySummary'));
 const SqlExport = lazy(() => import('./pages/SqlExport'));
+const Capar = lazy(() => import('./pages/Capar'));
 
 const { Pages, Layout, mainPage } = pagesConfig;
 const mainPageKey = mainPage ?? Object.keys(Pages)[0];
@@ -31,6 +32,7 @@ const STORE_SCOPED_PAGES = new Set([
   'Audit',
   'Analytics',
   'AuditDashboard',
+  'Capar',
   'DailySummary',
   'StoreRanking',
 ]);
@@ -111,6 +113,7 @@ function App() {
               <Route path="/StoreAuditAnalytics" element={<Navigate to="/AuditDashboard" replace />} />
               <Route path="/DailySummary" element={<LayoutWrapper currentPageName="DailySummary"><DailySummary /></LayoutWrapper>} />
               <Route path="/SqlExport" element={<LayoutWrapper currentPageName="SqlExport"><SqlExport /></LayoutWrapper>} />
+              <Route path="/Capar" element={<LayoutWrapper currentPageName="Capar"><Capar /></LayoutWrapper>} />
             </Route>
 
             <Route path="*" element={<PageNotFound />} />
