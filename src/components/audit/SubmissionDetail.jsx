@@ -13,6 +13,7 @@ import { formatScore, answerCounts, submissionScore, auditResult, itemPoints, ST
 import { drawPdfText, splitPdfText } from '@/lib/pdfText';
 import { QA_LOGO_URL, brandLogoUrl, drawQaPdfHeader } from '@/lib/qaPdfHeader';
 import { auditTypeLabel, isWalkthrough, walkthroughNotes } from '@/lib/auditTypes';
+import SubmissionCaparPanel from '@/components/capar/SubmissionCaparPanel';
 
 const isHeicUrl = (url = '') => /\.heic($|\?)/i.test(url);
 
@@ -741,6 +742,9 @@ const SubmissionDetail = forwardRef(function SubmissionDetail(
           </div>
         </CardContent>
       </Card>
+
+      {/* A failed QA audit's CAPAR: where it stands, or (QA) send one */}
+      <SubmissionCaparPanel submission={submission} template={template} user={user} />
 
       {walkthrough ? (
         <Card className="border-2 border-slate-200">

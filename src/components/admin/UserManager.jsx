@@ -15,6 +15,27 @@ import { useToast } from "@/components/ui/use-toast";
 import MultiStoreSelect from "@/components/admin/MultiStoreSelect";
 import { useSearchAndPaginate } from '@/hooks/useSearchAndPaginate';
 import AdminSearchBar from './AdminSearchBar';
+import { MANAGER_POSITIONS, managerPositionLabel } from '@/lib/capar';
+
+// A Store Manager's position. Every Store Manager assigned to a store can
+// verify its CAPARs; the position shows next to their name as "Verified by".
+function ManagerPositionSelect({ value, onChange, labelClassName = '' }) {
+  return (
+    <div className="space-y-2">
+      <Label className={labelClassName}>Position</Label>
+      <Select value={value || 'none'} onValueChange={(next) => onChange(next === 'none' ? '' : next)}>
+        <SelectTrigger className="h-11 border-slate-300"><SelectValue /></SelectTrigger>
+        <SelectContent>
+          <SelectItem value="none">No position</SelectItem>
+          {MANAGER_POSITIONS.map(position => (
+            <SelectItem key={position.value} value={position.value}>{position.label}</SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+      <p className="text-xs text-slate-500">Store Managers verify the CAPARs of their stores; this shows next to their name on the form.</p>
+    </div>
+  );
+}
 
 // Store managers can have dozens of assigned stores — showing the raw
 // comma-joined list breaks table/card layouts, so collapse it to a count
@@ -83,8 +104,14 @@ export default function UserManager() {
   const [inviteDialogOpen, setInviteDialogOpen] = useState(false);
   const [editing, setEditing] = useState(null);
   const [formData, setFormData] = useState({ user_type: 'user', department_id: '', phone: '', brand_id: '', store_name: '', assigned_stores: [], is_approver: false, is_enabled: true });
-  const [addData, setAddData] = useState({ email: '', full_name: '', password: '', role: 'user', user_type: 'user', department_id: '', brand_id: '', store_name: '', phone: '', assigned_stores: [], is_approver: false, is_enabled: true });
+  const [addData, setAddData] = useState({ email: '', full_name: '', password: '', role: 'user', user_type: 'user', department_id: '', brand_id: '', store_name: '', phone: '', assigned_stores: [], manager_position: '', is_approver: false, is_enabled: true });
   const [addError, setAddError] = useState('');
+  // users.manager_position comes with the CAPAR database update; until it
+  // has run, the Position field stays hidden and isn't saved.
+  const managerPositionSupported = useMemo(
+    () => users.some(u => Object.prototype.hasOwnProperty.call(u, 'manager_position')),
+    [users]
+  );
   const [saving, setSaving] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const [deleteConfirm, setDeleteConfirm] = useState(null); // user to delete
@@ -176,7 +203,10 @@ export default function UserManager() {
         brand_id: formData.user_type === 'store_manager' ? null : (formData.brand_id || null),
         assigned_stores: formData.user_type === 'store_manager' ? (formData.assigned_stores || []) : [],
         is_approver: formData.user_type === 'department_head' && formData.is_approver,
-        display_name: formData.display_name?.trim() || null
+        display_name: formData.display_name?.trim() || null,
+        ...(managerPositionSupported
+          ? { manager_position: formData.user_type === 'store_manager' ? (formData.manager_position || null) : null }
+          : {}),
       };
       
       await base44.entities.User.update(editing.id, updateData);
@@ -266,12 +296,15 @@ HelpDesk Support Team`
       if (res.data?.profile?.id) {
         await base44.entities.User.update(res.data.profile.id, {
           is_approver: addData.user_type === 'department_head' && addData.is_approver,
+          ...(managerPositionSupported && addData.user_type === 'store_manager' && addData.manager_position
+            ? { manager_position: addData.manager_position }
+            : {}),
         });
       }
       const savedEmail = addData.email;
       const savedEnabled = addData.is_enabled;
       setInviteDialogOpen(false);
-      setAddData({ email: '', full_name: '', password: '', role: 'user', user_type: 'user', department_id: '', brand_id: '', store_name: '', phone: '', assigned_stores: [], is_approver: false, is_enabled: true });
+      setAddData({ email: '', full_name: '', password: '', role: 'user', user_type: 'user', department_id: '', brand_id: '', store_name: '', phone: '', assigned_stores: [], manager_position: '', is_approver: false, is_enabled: true });
       await loadData();
       toast({
         title: "User created",
@@ -302,6 +335,7 @@ HelpDesk Support Team`
       brand_id: matchedStore?.brand_id || '',
       store_name: user.store_name || '',
       assigned_stores: user.assigned_stores || [],
+      manager_position: user.manager_position || '',
       is_approver: user.user_type === 'approver' || user.is_approver === true,
       is_verified: !!(user.is_verified || user.email_verified || user.verified || user.is_email_verified),
       is_enabled: !(user.disabled === true || String(user.disabled).toLowerCase() === 'true')
@@ -354,7 +388,8 @@ HelpDesk Support Team`
     }
     if (user.user_type === 'approver') return <Badge className="bg-amber-100 text-amber-700 border-0 font-semibold uppercase text-xs">Dept Head • Approver</Badge>;
     if (user.user_type === 'store_manager') {
-      return <Badge className="bg-teal-100 text-teal-700 border-0 font-semibold uppercase text-xs">Store Manager</Badge>;
+      const position = managerPositionLabel(user.manager_position);
+      return <Badge className="bg-teal-100 text-teal-700 border-0 font-semibold uppercase text-xs">{position ? `Store Manager • ${position}` : 'Store Manager'}</Badge>;
     }
     if (user.user_type === 'director') {
       return <Badge className="bg-indigo-100 text-indigo-700 border-0 font-semibold uppercase text-xs">Director</Badge>;
@@ -531,6 +566,9 @@ HelpDesk Support Team`
                   />
                   <p className="text-xs text-slate-500">At least one store is required — it's what routes tickets and audits to this store manager.</p>
                 </div>
+              )}
+              {addData.user_type === 'store_manager' && managerPositionSupported && (
+                <ManagerPositionSelect value={addData.manager_position} onChange={(value) => setAddData({ ...addData, manager_position: value })} />
               )}
               <div className="flex items-center justify-between rounded-lg border border-slate-200 p-3">
                 <div>
@@ -826,6 +864,13 @@ HelpDesk Support Team`
                   />
                   <p className="text-xs text-slate-500">At least one store is required — it's what routes tickets and audits to this store manager.</p>
                 </div>
+              )}
+              {formData.user_type === 'store_manager' && managerPositionSupported && !editing?._isPending && (
+                <ManagerPositionSelect
+                  value={formData.manager_position}
+                  onChange={(value) => setFormData({ ...formData, manager_position: value })}
+                  labelClassName="text-slate-900 font-semibold"
+                />
               )}
               <div className="space-y-2">
                 <Label className="text-slate-900 font-semibold">Phone</Label>

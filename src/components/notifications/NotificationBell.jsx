@@ -1,4 +1,6 @@
 import React, { useState, useEffect } from 'react';
+import { useNavigate } from 'react-router-dom';
+import { useQueryClient } from '@tanstack/react-query';
 import { base44 } from '@/api/base44Client';
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -6,9 +8,15 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { Bell, Check, Trash2 } from "lucide-react";
 import { format } from "date-fns";
 
+// Notifications that open a screen when clicked. Only CAPAR ones for now:
+// older ticket notifications carry links to pages that don't exist.
+const openableLink = (notif) => (typeof notif?.link === 'string' && notif.link.startsWith('/Capar') ? notif.link : null);
+
 export default function NotificationBell({ userEmail }) {
   const [notifications, setNotifications] = useState([]);
   const [open, setOpen] = useState(false);
+  const navigate = useNavigate();
+  const queryClient = useQueryClient();
 
   useEffect(() => {
   if (!userEmail) {
@@ -23,6 +31,11 @@ export default function NotificationBell({ userEmail }) {
 
     if (changedRow?.user_email === userEmail) {
       loadNotifications();
+      // A CAPAR moved: refresh the menu badge and the Overview card.
+      if (changedRow?.type === 'capar') {
+        queryClient.invalidateQueries({ queryKey: ['capar-queue'] });
+        queryClient.invalidateQueries({ queryKey: ['capars'] });
+      }
     }
   });
 
@@ -71,6 +84,16 @@ const loadNotifications = async () => {
     loadNotifications();
   };
 
+  const openNotification = (notif) => {
+    const link = openableLink(notif);
+    if (!link) return;
+    setOpen(false);
+    if (!notif.is_read) {
+      base44.entities.Notification.update(notif.id, { is_read: true }).then(loadNotifications).catch(() => {});
+    }
+    navigate(link);
+  };
+
   const unreadCount = notifications.filter(n => !n.is_read).length;
 
   return (
@@ -106,7 +129,21 @@ const loadNotifications = async () => {
               <p className="text-sm">No notifications</p>
             </div>
           ) : (
-            notifications.map((notif) => (
+            notifications.map((notif) => {
+              const link = openableLink(notif);
+              const content = (
+                <>
+                  <p className="font-medium text-sm text-slate-900 mb-1">
+                    {notif.title}
+                  </p>
+                  <p className="text-xs text-slate-600 mb-2">{notif.message}</p>
+                  <p className="text-xs text-slate-400">
+                    {format(new Date(notif.created_date), 'MMM d, h:mm a')}
+                    {link && <span className="ml-2 font-semibold text-emerald-700">Open CAPAR ›</span>}
+                  </p>
+                </>
+              );
+              return (
               <div
                 key={notif.id}
                 className={`p-4 border-b hover:bg-slate-50 transition-colors ${
@@ -114,14 +151,12 @@ const loadNotifications = async () => {
                 }`}
               >
                 <div className="flex items-start justify-between gap-2">
-                  <div className="flex-1">
-                    <p className="font-medium text-sm text-slate-900 mb-1">
-                      {notif.title}
-                    </p>
-                    <p className="text-xs text-slate-600 mb-2">{notif.message}</p>
-                    <p className="text-xs text-slate-400">
-                      {format(new Date(notif.created_date), 'MMM d, h:mm a')}
-                    </p>
+                  <div className="flex-1 min-w-0">
+                    {link ? (
+                      <button type="button" onClick={() => openNotification(notif)} className="block w-full text-left">
+                        {content}
+                      </button>
+                    ) : content}
                   </div>
                   <div className="flex gap-1">
                     {!notif.is_read && (
@@ -147,7 +182,8 @@ const loadNotifications = async () => {
                   </div>
                 </div>
               </div>
-            ))
+              );
+            })
           )}
         </div>
       </PopoverContent>

@@ -10,6 +10,7 @@ import TicketForm from "@/components/tickets/TicketForm";
 import TicketDetails from "@/components/tickets/TicketDetails";
 import StatsCard from "@/components/dashboard/StatsCard";
 import FeedbackModal from "@/components/tickets/FeedbackModal";
+import CaparActionCard from "@/components/capar/CaparActionCard";
 import { SectionLoadingSkeleton, FeedbackBanner } from '@/components/PageState';
 import { groupDuplicateTickets } from '@/lib/duplicateTickets';
 import { safeDate } from '@/lib/dateUtils';
@@ -345,6 +346,8 @@ export default function Home() {
             </div>
           </div>
         )}
+        {/* CAPARs waiting for this user: a store's to answer, an AM/OM's to verify, QA's to check */}
+        <CaparActionCard user={user} />
         {/* Header */}
         <div className="mb-8 flex flex-col justify-between gap-5 sm:flex-row sm:items-end">
           <div>

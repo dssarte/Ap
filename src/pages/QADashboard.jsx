@@ -1,4 +1,5 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { base44 } from '@/api/base44Client';
 import { useQuery } from '@tanstack/react-query';
 import { Card, CardContent } from "@/components/ui/card";
@@ -26,6 +27,8 @@ import { usePagination } from '@/hooks/usePagination';
 import { isNonStoreTemplate } from '@/lib/checklistCategories';
 import { labelOwnership, storeOwnership } from '@/lib/storeOwnership';
 import { auditTypeLabel, isWalkthrough, offersWalkthrough } from '@/lib/auditTypes';
+import CaparList from '@/components/capar/CaparList';
+import { isCaparUnavailable } from '@/lib/capar';
 
 const VISIT_OPTIONS = [
   { value: 'all', label: 'All Visits' },
@@ -51,12 +54,15 @@ async function fetchImageBase64(url) {
 const DEFAULT_PASS_THRESHOLD = 75;
 const OPEN_TICKET_STATUSES = new Set(['open', 'in_progress', 'pending']);
 
-// The page shows either the graded Audits (scores, ranking, charts) or the
-// Walkthroughs, which aren't graded: just a list of them to open and read.
+// The page shows either the graded Audits (scores, ranking, charts), the
+// Walkthroughs, which aren't graded: just a list of them to open and read,
+// or the CAPARs of failed audits as they come back from the stores.
 const VIEW_TABS = [
   { value: 'audits', label: 'Audits' },
   { value: 'walkthroughs', label: 'Walkthroughs' },
+  { value: 'capar', label: 'CAPAR' },
 ];
+const VIEW_VALUES = new Set(VIEW_TABS.map(tab => tab.value));
 
 const OWNERSHIP_TABS = [
   { value: 'all', label: 'All stores' },
@@ -190,8 +196,12 @@ function ScoreRing({ score, color, size = 110, strokeWidth = 11 }) {
 
 export default function QADashboard() {
   const [user, setUser] = useState(null);
-  // Opens on Audits for All stores, so the page loads straight away.
-  const [view, setView] = useState('audits'); // 'audits' | 'walkthroughs'
+  const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
+  // Opens on Audits for All stores, so the page loads straight away. The
+  // view is kept in the address (?view=capar), so coming back from a CAPAR
+  // lands on the CAPAR list again.
+  const [view, setView] = useState(() => (VIEW_VALUES.has(searchParams.get('view')) ? searchParams.get('view') : 'audits')); // 'audits' | 'walkthroughs' | 'capar'
   const [ownership, setOwnership] = useState('all'); // 'all' | 'corporate' | 'franchise'
   const [walkthroughTemplateId, setWalkthroughTemplateId] = useState('all');
   const [openWalkthrough, setOpenWalkthrough] = useState(null);
@@ -208,6 +218,24 @@ export default function QADashboard() {
   const [exportingDetailPdf, setExportingDetailPdf] = useState(false);
 
   useEffect(() => { base44.auth.me().then(setUser).catch(() => {}); }, []);
+
+  const changeView = (next) => {
+    setView(next);
+    setSearchParams(next === 'audits' ? {} : { view: next }, { replace: true });
+  };
+
+  // Every CAPAR QA can see; the tab is hidden until the database has CAPAR.
+  const caparsQuery = useQuery({
+    queryKey: ['capars'],
+    queryFn: () => base44.capar.list({ limit: 2000 }),
+    enabled: !!user,
+    staleTime: 30_000,
+    retry: (failureCount, error) => !isCaparUnavailable(error) && failureCount < 1,
+  });
+  const caparsAvailable = !(caparsQuery.isError && isCaparUnavailable(caparsQuery.error));
+  const capars = caparsQuery.data || [];
+  const caparsWaitingForQa = capars.filter(c => c.status === 'with_qa').length;
+  const viewTabs = caparsAvailable ? VIEW_TABS : VIEW_TABS.filter(tab => tab.value !== 'capar');
 
   const { data: brands = [] } = useQuery({
     queryKey: ['brands-active'],
@@ -815,14 +843,17 @@ export default function QADashboard() {
 
       {/* Audits or Walkthroughs, then (for Audits) which stores */}
       <div className="flex flex-wrap items-center gap-3">
-        <Tabs value={view} onValueChange={setView} className="max-w-full">
+        <Tabs value={view} onValueChange={changeView} className="max-w-full">
           <div className="overflow-x-auto">
-            <TabsList aria-label="Audits or walkthroughs" className="flex h-auto w-max gap-1 rounded-xl border border-slate-200 bg-white p-1 shadow-sm">
-              {VIEW_TABS.map(tab => (
+            <TabsList aria-label="Audits, walkthroughs or CAPARs" className="flex h-auto w-max gap-1 rounded-xl border border-slate-200 bg-white p-1 shadow-sm">
+              {viewTabs.map(tab => (
                 <TabsTrigger key={tab.value} value={tab.value} className="rounded-lg px-4 h-9 text-slate-600 transition-all hover:text-slate-900 data-[state=active]:bg-[#1fd655] data-[state=active]:text-slate-900 data-[state=active]:font-bold data-[state=active]:shadow-sm">
                   {tab.label}
                   {tab.value === 'walkthroughs' && walkthroughs.length > 0 && (
                     <span className="ml-1.5 text-xs font-normal opacity-70">{walkthroughs.length}</span>
+                  )}
+                  {tab.value === 'capar' && caparsWaitingForQa > 0 && (
+                    <span className="ml-1.5 rounded-full bg-violet-600 px-1.5 text-xs font-bold text-white" aria-label={`${caparsWaitingForQa} waiting for QA`}>{caparsWaitingForQa}</span>
                   )}
                 </TabsTrigger>
               ))}
@@ -844,6 +875,7 @@ export default function QADashboard() {
         )}
       </div>
 
+      {view !== 'capar' && (
       <div className="app-filter-bar">
         {view === 'audits' ? (
           <>
@@ -910,8 +942,26 @@ export default function QADashboard() {
           />
         </div>
       </div>
+      )}
 
-      {view === 'walkthroughs' ? (
+      {view === 'capar' ? (
+        caparsQuery.isLoading ? (
+          <div className="flex justify-center py-20"><Loader2 className="w-6 h-6 animate-spin text-slate-400" /></div>
+        ) : caparsQuery.isError ? (
+          <Card className="border-2 border-red-200 bg-red-50">
+            <CardContent className="py-6 text-sm text-red-800">
+              {caparsAvailable ? (caparsQuery.error?.message || 'Unable to load the CAPARs.') : 'CAPAR isn’t set up in the database yet.'}
+            </CardContent>
+          </Card>
+        ) : (
+          <CaparList
+            capars={capars}
+            user={user}
+            showOwnership
+            onOpen={(capar) => navigate(`/Capar?id=${encodeURIComponent(capar.id)}`, { state: { backLabel: 'QA Dashboard' } })}
+          />
+        )
+      ) : view === 'walkthroughs' ? (
         isLoading ? (
           <div className="flex justify-center py-20"><Loader2 className="w-6 h-6 animate-spin text-slate-400" /></div>
         ) : shownWalkthroughs.length === 0 ? (
