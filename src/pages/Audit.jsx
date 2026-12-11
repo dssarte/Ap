@@ -1028,8 +1028,8 @@ function AuditFillForm({ template, user, brands, stores, departments = [], exist
     return saved && !offered.includes(saved) ? [...offered, saved] : offered;
   }, [template, existingSubmission?.audit_type]);
   // A Walkthrough has one free-text note per section instead of YES / NO /
-  // N/A answers: not graded, no commitment date, no deviation or update
-  // photos. Others, Concerns and the signatures stay.
+  // N/A answers: not graded, no commitment date. Others, Concerns,
+  // Deviations, Updates (with their photos) and the signatures stay.
   const isWalkthroughMode = !!template.requires_audit_type && auditType === WALKTHROUGH;
   const [sectionNotes, setSectionNotes] = useState(existingSubmission?.section_notes || {});
   const [visitNumber, setVisitNumber] = useState(existingSubmission?.visit_number || '');
@@ -1265,6 +1265,7 @@ function AuditFillForm({ template, user, brands, stores, departments = [], exist
   const filledNoteCount = (template.sections || []).filter(sec => hasNote(sec.id)).length;
   // What a walkthrough saves in place of graded answers: its notes (blank
   // ones left out), and nothing for the parts of the form it doesn't show.
+  // Deviations, Updates and their photos are saved as on any audit.
   const walkthroughPayload = () => ({
     answers: {},
     score: null,
@@ -1280,9 +1281,6 @@ function AuditFillForm({ template, user, brands, stores, departments = [], exist
         .map(sec => [sec.id, String(sectionNotes[sec.id]).trimEnd()])
     ),
     commitment_date: null,
-    deviations_photo_urls: [],
-    updates: '',
-    updates_attachment_urls: [],
   });
   const [collapsedSections, setCollapsedSections] = useState(() => new Set());
 
@@ -2005,8 +2003,7 @@ function AuditFillForm({ template, user, brands, stores, departments = [], exist
             />
           </div>
 
-          {/* Deviations, Updates and their photos — not part of a walkthrough */}
-          {!isWalkthroughMode && (<>
+          {/* Deviations, Updates and their photos (walkthroughs too) */}
           <div className="space-y-2">
             <label className="text-sm font-semibold text-slate-700">Deviations</label>
             <div className="flex items-center gap-2">
@@ -2078,7 +2075,6 @@ function AuditFillForm({ template, user, brands, stores, departments = [], exist
               </div>
             )}
           </div>
-          </>)}
 
           {/* Signatures */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-6 pt-2">
